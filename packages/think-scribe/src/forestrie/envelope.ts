@@ -58,7 +58,12 @@
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
 import { COSE_LABEL_KCWT } from '@forestrie/encoding';
-import { extractLeafEndorsement, ReceiptRefusal } from '@forestrie/receipt-verify';
+import {
+	byteStringContent,
+	extractLeafEndorsement,
+	readStatementEnvelope,
+	ReceiptRefusal
+} from '@forestrie/receipt-verify';
 import { cborDecode, cborEncode, type CborMap, type CborValue } from './cbor.ts';
 import { saltedCommitmentHex } from '../attestation.ts';
 
@@ -181,22 +186,46 @@ function parseClaims(payload: Uint8Array): EnvelopeClaims {
 }
 
 /**
+ * Split an entry into the three elements the user-envelope checks read. The
+ * unprotected header is never decoded (protocol ADR-0077 D1: its labels are
+ * neither read nor refused), so a tagged kcwt, a text label or a simple value
+ * there cannot make an entry canopy admits look undecodable here. Uses the
+ * same strict reader as {@link envelopeEndorsement}.
+ */
+function splitEnvelope(envelope: Uint8Array): {
+	protectedBytes: Uint8Array;
+	payload: Uint8Array;
+	signature: Uint8Array;
+} {
+	let split: ReturnType<typeof readStatementEnvelope>;
+	try {
+		split = readStatementEnvelope(envelope);
+	} catch (err) {
+		if (err instanceof ReceiptRefusal)
+			throw new EnvelopeError(`envelope is not decodable CBOR: ${err.message}`);
+		throw err;
+	}
+	let payload: Uint8Array | null;
+	let signature: Uint8Array | null;
+	try {
+		payload = byteStringContent(split.payloadItem);
+		signature = byteStringContent(split.signatureItem);
+	} catch (err) {
+		throw new EnvelopeError(`envelope payload/signature must be byte strings: ${err}`);
+	}
+	if (payload === null || signature === null)
+		throw new EnvelopeError('envelope payload/signature must be byte strings');
+	return { protectedBytes: split.protectedHeader, payload, signature };
+}
+
+/**
  * Peek an envelope's protected alg without verifying anything — the admission
  * dispatch (KS256 wallet root vs ES256 WebCrypto/passkey root) branches on
  * this before the alg-specific verifier runs.
  */
 export function userEnvelopeAlg(envelope: Uint8Array): number {
-	let decoded;
-	try {
-		decoded = cborDecode(envelope);
-	} catch (err) {
-		throw new EnvelopeError(`envelope is not decodable CBOR: ${err}`);
-	}
-	if (!Array.isArray(decoded) || decoded.length !== 4)
-		throw new EnvelopeError('envelope is not a COSE Sign1 4-array');
-	if (!(decoded[0] instanceof Uint8Array))
-		throw new EnvelopeError('envelope protected header must be a byte string');
-	const header = cborDecode(decoded[0]);
+	const { protectedBytes } = splitEnvelope(envelope);
+	const header = cborDecode(protectedBytes);
 	const alg = header instanceof Map ? header.get(ALG) : undefined;
 	if (typeof alg !== 'number') throw new EnvelopeError('envelope protected header has no alg');
 	return alg;
@@ -237,17 +266,7 @@ export function buildUserEnvelope(claims: EnvelopeClaims, privateKey: Uint8Array
  * principal is the caller's job.
  */
 export async function verifyUserEnvelope(envelope: Uint8Array): Promise<VerifiedEnvelope> {
-	let decoded;
-	try {
-		decoded = cborDecode(envelope);
-	} catch (err) {
-		throw new EnvelopeError(`envelope is not decodable CBOR: ${err}`);
-	}
-	if (!Array.isArray(decoded) || decoded.length !== 4)
-		throw new EnvelopeError('envelope is not a COSE Sign1 4-array');
-	const [protectedBytes, , payload, signature] = decoded;
-	if (!(protectedBytes instanceof Uint8Array) || !(payload instanceof Uint8Array))
-		throw new EnvelopeError('envelope protected/payload must be byte strings');
+	const { protectedBytes, payload, signature } = splitEnvelope(envelope);
 	if (!(signature instanceof Uint8Array) || signature.length !== 65)
 		throw new EnvelopeError('envelope signature must be 65 bytes r‖s‖v');
 
@@ -388,17 +407,7 @@ export async function verifyUserEnvelopeEs256(
 ): Promise<VerifiedEnvelopeEs256> {
 	if (rootPublicKeyXY.length !== 64)
 		throw new EnvelopeError('root public key must be 64 bytes x‖y');
-	let decoded;
-	try {
-		decoded = cborDecode(envelope);
-	} catch (err) {
-		throw new EnvelopeError(`envelope is not decodable CBOR: ${err}`);
-	}
-	if (!Array.isArray(decoded) || decoded.length !== 4)
-		throw new EnvelopeError('envelope is not a COSE Sign1 4-array');
-	const [protectedBytes, , payload, signature] = decoded;
-	if (!(protectedBytes instanceof Uint8Array) || !(payload instanceof Uint8Array))
-		throw new EnvelopeError('envelope protected/payload must be byte strings');
+	const { protectedBytes, payload, signature } = splitEnvelope(envelope);
 	if (!(signature instanceof Uint8Array) || signature.length !== 64)
 		throw new EnvelopeError('envelope signature must be 64 bytes P1363 r‖s');
 

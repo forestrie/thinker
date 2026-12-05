@@ -235,6 +235,39 @@ describe('V45: nothing in the unprotected header is read', () => {
 	});
 });
 
+describe('V45: the pre-flight refuses no unprotected label canopy admits', () => {
+	const unprotected = (label: number | string, value: number[]): Uint8Array =>
+		new Uint8Array([
+			0xa1,
+			...(typeof label === 'string'
+				? [0x60 + label.length, ...new TextEncoder().encode(label)]
+				: cborEncode(label)),
+			...value
+		]);
+	it.each([
+		// kcwt holding a TAGGED COSE_Sign1 (tag 18), a valid COSE_Messages value.
+		['a tagged kcwt', unprotected(COSE_LABEL_KCWT, [0xd2, 0x84, 0x40, 0xa0, 0x40, 0x40])],
+		['a text label', unprotected('x', [0x01])],
+		['-65800 holding a simple value', unprotected(-65800, [0xf7])]
+	])('admits a root-signed entry whose unprotected header holds %s', async (_name, header) => {
+		const root = await es256Signer(await generateP256());
+		const plain = (await buildUserEnvelopeEs256(CLAIMS, root).then(cborDecode)) as Uint8Array[];
+		const entry = new Uint8Array([
+			0x84,
+			...cborEncode(plain[0] as never),
+			...header,
+			...cborEncode(plain[2] as never),
+			...cborEncode(plain[3] as never)
+		]);
+		const admitted = await admitAttestedInputEs256(entry, INPUT, {
+			rootPublicKeyXY: root.xy,
+			requireUserVerification: true,
+			clock: { nowMs: INSIDE_MS }
+		});
+		expect(admitted.signer.kind).toBe('root');
+	});
+});
+
 describe('admitAttestedInputEs256 — the pre-flight the /turn route runs', () => {
 	it('admits an endorsed envelope, verifying the leaf under the ENDORSED session key', async () => {
 		const admitted = await admitAttestedInputEs256(endorsedEnvelope, INPUT, opts());
