@@ -33,8 +33,8 @@
 	},
 	"dependencies": {
 		"@cloudflare/kumo": "^2.9.2",
-		"@forestrie/delegation-cose": "^0.5.0",
-		"@forestrie/encoding": "^0.7.0",
+		"@forestrie/delegation-cose": "0.8.0",
+		"@forestrie/encoding": "0.16.0",
 		"@forestrie/think-scribe": "workspace:*",
 		"@lucide/svelte": "^1.16.0",
 		"@noble/curves": "^2.3.0",

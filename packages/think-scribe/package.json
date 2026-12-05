@@ -11,7 +11,8 @@
 		"./forestrie/admission": "./src/forestrie/admission.ts",
 		"./forestrie/receipt": "./src/forestrie/receipt.ts",
 		"./forestrie/delegate": "./src/forestrie/delegate.ts",
-		"./forestrie/passkey": "./src/forestrie/passkey.ts"
+		"./forestrie/passkey": "./src/forestrie/passkey.ts",
+		"./forestrie/log-id": "./src/forestrie/log-id.ts"
 	},
 	"scripts": {
 		"typecheck": "tsc -p tsconfig.json",
@@ -20,10 +21,10 @@
 	"dependencies": {
 		"@ai-sdk/anthropic": "^4.0.36",
 		"@cloudflare/think": "^0.15.1",
-		"@forestrie/delegation-cose": "^0.5.0",
-		"@forestrie/encoding": "^0.8.0",
-		"@forestrie/merklelog": "^0.4.0",
-		"@forestrie/receipt-verify": "^3.3.0",
+		"@forestrie/delegation-cose": "0.8.0",
+		"@forestrie/encoding": "0.16.0",
+		"@forestrie/merklelog": "0.8.0",
+		"@forestrie/receipt-verify": "4.1.0",
 		"@noble/curves": "^2.3.0",
 		"@noble/hashes": "^2.3.0",
 		"agents": "^0.20.1",
