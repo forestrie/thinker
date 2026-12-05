@@ -26,6 +26,8 @@ import {
 	decodeForestrieGrantCose,
 	importEs256PublicKeyFromGrantDataXy64,
 	knownLogKeyFromBytes,
+	readStatementEnvelope,
+	readUnprotectedHeader,
 	verifyEndorsedLeaf,
 	verifyGrantReceiptOfflineWithKeys,
 	verifyReceiptOfflineWithKeys
@@ -453,12 +455,17 @@ export async function verifyParentPolicyOffline(
 			: `parent ${authorityLogId} has NO payment policy (flags ${hex(grant.grant)})`
 	});
 
-	// The completed grant carries its own inclusion receipt, one, at 394.
-	if (receipts.length !== 1) {
+	// The completed grant carries its own inclusion receipt, one, at 394. The
+	// decoder drops elements that are not byte strings, so count the raw array.
+	const at394 = readUnprotectedHeader(readStatementEnvelope(decodeGrantBase64(parentGrantB64))).get(
+		394
+	);
+	const count = Array.isArray(at394) ? at394.length : 0;
+	if (count !== 1 || receipts.length !== 1) {
 		checks.push({
 			name: 'parent-receipt',
 			ok: false,
-			detail: `grant carries ${receipts.length} receipts at 394; a Forestrie grant carries exactly one`
+			detail: `grant carries ${count} receipts at 394; a Forestrie grant carries exactly one`
 		});
 		return done(bit, authorityLogId);
 	}
