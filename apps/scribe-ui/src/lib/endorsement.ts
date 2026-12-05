@@ -5,7 +5,8 @@
  * validity window (default 7 days) that canopy admission and every offline
  * verifier enforce against the leaf's receipted time. The token carries the
  * window as NumericDate seconds, `nbf` inclusive and `exp` exclusive; the
- * countdown below works in milliseconds, so `exp` arrives here as `exp * 1000`. So, like the sealing lease, the countdown is surfaced and
+ * countdown below works in milliseconds, so `exp` arrives here as
+ * `exp * 1000`. Like the sealing lease, the countdown is surfaced and
  * re-endorsement is scheduled BEFORE the window lapses: a turn signed inside
  * the last day of the window would still be admitted, but a re-endorsement
  * costs one passkey gesture and the turn itself is a user activation, so
