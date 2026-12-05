@@ -251,7 +251,7 @@ export async function verifyWorkReceipt(
 		});
 		receiptOk = result.ok;
 		receiptDetail = result.ok
-			? `entry ${work.entryId ?? `at mmr index ${result.inclusion?.mmrIndex}`}`
+			? `entry at mmr index ${result.inclusion?.mmrIndex}`
 			: `${result.stage}: ${result.reason ?? 'failed'}`;
 	} catch (err) {
 		receiptDetail = String(err);
@@ -540,7 +540,9 @@ export async function verifyUserLeafReceipt(
 
 	const envelope = decodeBase64(envelopeB64);
 	const receiptCbor = decodeBase64(userLeaf.receiptB64);
-	const entry = userLeaf.entryId ? `entry ${userLeaf.entryId}` : 'the user leaf';
+	// Not the export's entryId: the receipt supplies the idtimestamp (D1), so
+	// that id is no longer an input to any check and is not named as verified.
+	const entry = 'the user leaf';
 
 	if (userTrustRoot.length === 64) {
 		let endorsed: boolean;

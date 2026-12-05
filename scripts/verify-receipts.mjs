@@ -204,7 +204,7 @@ for (const work of works) {
 
 	const ok = checks.every((c) => c.ok);
 	if (!ok) failed++;
-	console.log(`${ok ? '✔' : '✘'} ${shortId}${work.entryId ? ` — entry ${work.entryId}` : ''}`);
+	console.log(`${ok ? '✔' : '✘'} ${shortId}`);
 	for (const check of checks)
 		console.log(
 			`    ${check.ok ? '✓' : '✗'} ${check.name}${check.detail ? ` — ${check.detail}` : ''}`

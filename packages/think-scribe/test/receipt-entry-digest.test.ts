@@ -130,6 +130,14 @@ describe('the work statement’s receipt', () => {
 		expect(result.ok).toBe(true);
 	});
 
+	it('never names the export’s unchecked entryId as the verified entry', async () => {
+		const forged = 'f'.repeat(32);
+		const result = await verifyWorkReceipt({ ...work, entryId: forged }, agentXY, custody.rootXy);
+		expect(check(result, 'receipt')?.ok).toBe(true);
+		expect(check(result, 'receipt')?.detail).not.toContain(forged);
+		expect(check(result, 'receipt')?.detail).toMatch(/mmr index \d+/);
+	});
+
 	it('does not verify against SHA-256(statement), the -00 leaf the hand-rolled rung computed', async () => {
 		const stale = await signedReceipt(await sha256(statement), agent, INSIDE_MS);
 		const result = await verifyWorkReceipt({ ...work, receiptB64: b64(stale) }, agentXY);
