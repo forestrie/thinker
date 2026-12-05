@@ -3,7 +3,8 @@
  * V43): `ROOT_LOG_ID`, `AGENT_AUTH_LOG_ID` and `USER_AUTH_LOG_ID` feed the
  * register URL and the owner field of every grant it signs.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import handler, { type AuthorityEnv } from '../src/index.ts';
 import { resolveLogIds } from '../src/log-ids.ts';
 
 const ROOT = '3d7188d0-94a0-5560-965c-eaf2d1d683f0';
@@ -33,4 +34,44 @@ describe('resolveLogIds', () => {
 			expect(() => resolveLogIds(env)).toThrow(new RegExp(name));
 		}
 	);
+});
+
+describe('the handler reads the log id vars through resolveLogIds', () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.restoreAllMocks();
+	});
+
+	const env = (agentAuthLogId: string): AuthorityEnv =>
+		({
+			GRANT_AUTHORITY_TOKEN: 't',
+			FORESTRIE_BASE_URL: 'https://lane.invalid',
+			DELEGATION_COORDINATOR_URL: 'https://coordinator.invalid',
+			KNOWN_SEALER_KEY: 'k',
+			ROOT_LOG_ID: ROOT,
+			AGENT_AUTH_LOG_ID: agentAuthLogId,
+			USER_AUTH_LOG_ID: USER,
+			AGENT_AUTH_GRANT_B64: 'g',
+			USER_AUTH_GRANT_B64: 'g'
+		}) as AuthorityEnv;
+
+	it.each([
+		['/grants/agent', { publicKeyXY: '11'.repeat(64) }],
+		['/grants/user', { address: '0x' + '22'.repeat(20) }]
+	])('%s is refused before any fetch when a var has a non-zero high half', async (path, body) => {
+		const fetchSpy = vi.fn();
+		vi.stubGlobal('fetch', fetchSpy);
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const res = await handler.fetch(
+			new Request(`https://authority.invalid${path}`, {
+				method: 'POST',
+				headers: { authorization: 'Bearer t' },
+				body: JSON.stringify(body)
+			}),
+			env('ff'.repeat(16) + AGENT.replaceAll('-', ''))
+		);
+		expect(res.status).toBe(502);
+		expect(((await res.json()) as { error: string }).error).toMatch(/AGENT_AUTH_LOG_ID/);
+		expect(fetchSpy).not.toHaveBeenCalled();
+	});
 });
