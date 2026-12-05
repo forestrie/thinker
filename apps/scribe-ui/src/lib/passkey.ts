@@ -7,7 +7,7 @@ import {
 import type { WebauthnAssertionResult } from '@forestrie/think-scribe/forestrie/delegate';
 import { bytesToB64, bytesToHex } from './utils.ts';
 import {
-	DEFAULT_ENDORSEMENT_WINDOW_MS,
+	DEFAULT_ENDORSEMENT_WINDOW_SECONDS,
 	needsReendorsement,
 	newEndorsementWindow
 } from './endorsement.ts';
@@ -22,24 +22,25 @@ interface PasskeyRecord {
 	/** The passkey's 64-byte P-256 x‖y — the user's LOG ROOT (grantData). */
 	publicKeyXY: Uint8Array;
 	/**
-	 * The cached v2 session-key endorsement (ADR-0065 §3): the passkey's
-	 * signature over the session key FOR A WINDOW. It rides inside every
-	 * per-turn leaf (unprotected -65801), so the cache is what gets attached
-	 * — re-endorsement (one gesture) happens when the session key changes
-	 * (rotation) or the window nears lapse. A record without a window is a
-	 * pre-ADR-0065 (v1) artifact and is treated as absent.
+	 * The cached version 3 session-key endorsement (protocol ADR-0071): the
+	 * passkey's signature over the session key FOR A WINDOW. It rides inside
+	 * every per-turn leaf (protected `kcwt`), so the cache is what gets
+	 * attached — re-endorsement (one gesture) happens when the session key
+	 * changes (rotation) or the window nears lapse. A record without a window
+	 * in seconds is a version 2 (or earlier) artifact, which no verifier
+	 * accepts any more, and is treated as absent.
 	 */
 	endorsementB64?: string;
 	/** Hex x‖y of the session key the cached endorsement signs. */
 	endorsedSessionXYHex?: string;
-	/** The cached endorsement's window, unix ms inclusive (v2 only). */
-	endorsementNotBefore?: number;
-	endorsementNotAfter?: number;
+	/** The cached endorsement's window, NumericDate seconds: `nbf` inclusive, `exp` exclusive. */
+	endorsementNbf?: number;
+	endorsementExp?: number;
 }
 
 export interface PasskeyRootOptions {
-	/** Endorsement window length; default 7 days (ADR-0065 §3). */
-	endorsementWindowMs?: number;
+	/** Endorsement window length in seconds; default 7 days (ADR-0071 §3). */
+	endorsementWindowSeconds?: number;
 	/** Clock (injected for tests). */
 	now?: () => number;
 }
@@ -48,8 +49,9 @@ export interface PasskeyRootOptions {
 export interface CurrentEndorsement {
 	endorsement: Uint8Array;
 	endorsementB64: string;
-	notBefore: number;
-	notAfter: number;
+	/** The window, NumericDate seconds: `nbf` inclusive, `exp` exclusive. */
+	nbf: number;
+	exp: number;
 }
 
 /**
@@ -62,11 +64,11 @@ export interface CurrentEndorsement {
 export class PasskeyRoot {
 	#record: PasskeyRecord | null = null;
 	#loading: Promise<PasskeyRecord | null> | null = null;
-	readonly #windowMs: number;
+	readonly #windowSeconds: number;
 	readonly #now: () => number;
 
 	constructor(opts: PasskeyRootOptions = {}) {
-		this.#windowMs = opts.endorsementWindowMs ?? DEFAULT_ENDORSEMENT_WINDOW_MS;
+		this.#windowSeconds = opts.endorsementWindowSeconds ?? DEFAULT_ENDORSEMENT_WINDOW_SECONDS;
 		this.#now = opts.now ?? (() => Date.now());
 	}
 
@@ -151,30 +153,26 @@ export class PasskeyRoot {
 
 	/**
 	 * The cached endorsement for `sessionPublicKeyXY`, if it names that key
-	 * and carries a v2 window — regardless of whether the window still has
+	 * and carries a version 3 window — regardless of whether the window still has
 	 * runway (callers decide via `endorsement.ts`). Never prompts.
 	 */
 	async currentEndorsement(sessionPublicKeyXY: Uint8Array): Promise<CurrentEndorsement | null> {
 		const record = await this.ensure();
 		if (!record?.endorsementB64) return null;
 		if (record.endorsedSessionXYHex !== bytesToHex(sessionPublicKeyXY)) return null;
-		if (
-			typeof record.endorsementNotBefore !== 'number' ||
-			typeof record.endorsementNotAfter !== 'number'
-		)
-			return null; // v1 (window-less) — ADR-0065 §3: rejected everywhere, re-endorse.
+		if (typeof record.endorsementNbf !== 'number' || typeof record.endorsementExp !== 'number')
+			return null; // a version 2 (or earlier) token: refused everywhere, re-endorse.
 		return {
 			endorsement: b64ToBytes(record.endorsementB64),
 			endorsementB64: record.endorsementB64,
-			notBefore: record.endorsementNotBefore,
-			notAfter: record.endorsementNotAfter
+			nbf: record.endorsementNbf,
+			exp: record.endorsementExp
 		};
 	}
 
 	/**
-	 * The session-key endorsement (ADR-0065 §3): the passkey signs the session
-	 * key for a validity window, in the ADR-0063 envelope with the v2 typed
-	 * payload. Cached — the gesture repeats when the session key changes or
+	 * The session-key endorsement (protocol ADR-0071): the passkey signs the
+	 * session key for a validity window, as a CWT in the ADR-0063 envelope. Cached — the gesture repeats when the session key changes or
 	 * the window nears lapse (`needsReendorsement`), or when `force` is set
 	 * (the receipts drawer's Advanced re-endorse control — the escape hatch
 	 * when the server refuses an endorsement this browser still considers
@@ -188,9 +186,9 @@ export class PasskeyRoot {
 		if (!record) throw new Error('no passkey available');
 		const now = this.#now();
 		const current = await this.currentEndorsement(sessionPublicKeyXY);
-		if (current && !opts.force && !needsReendorsement(current.notAfter, now)) return current;
+		if (current && !opts.force && !needsReendorsement(current.exp * 1000, now)) return current;
 
-		const window = newEndorsementWindow(now, this.#windowMs);
+		const window = newEndorsementWindow(now, this.#windowSeconds);
 		const tbs = buildSessionKeyEndorsementTbs({
 			rootPublicKeyX: record.publicKeyXY.slice(0, 32),
 			sessionPublicKeyXY,
@@ -209,8 +207,8 @@ export class PasskeyRoot {
 		const endorsementB64 = bytesToB64(endorsement);
 		record.endorsementB64 = endorsementB64;
 		record.endorsedSessionXYHex = bytesToHex(sessionPublicKeyXY);
-		record.endorsementNotBefore = window.notBefore;
-		record.endorsementNotAfter = window.notAfter;
+		record.endorsementNbf = window.nbf;
+		record.endorsementExp = window.exp;
 		await idbPut(record);
 		return { endorsement, endorsementB64, ...window };
 	}

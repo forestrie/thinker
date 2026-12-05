@@ -64,7 +64,7 @@
 		const blob = new Blob([endorsementJson()], { type: 'application/json' });
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = 'session-key-endorsement-v2-real-authenticator-golden.json';
+		a.download = 'session-key-endorsement-v3-real-authenticator-golden.json';
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
@@ -142,12 +142,12 @@
 				onclick={onCaptureEndorsement}
 				disabled={busy || !identity || !!endorsementGolden}
 			>
-				3 · Capture v2 session-key endorsement (one prompt, ADR-0065)
+				3 · Capture version 3 session-key endorsement (one prompt, ADR-0071)
 			</button>
 			<p class="opacity-80">
 				The same throwaway passkey endorses a throwaway session key for a fixed 7-day window; the
 				golden also carries a per-turn leaf signed by that session key with the endorsement at
-				<code>-65801</code> — the receipt-verify / canopy-api fixture (plan-2608-14 1.3).
+				<code>kcwt</code> (protected, 13) — the receipt-verify / canopy-api fixture (plan-2608-14 1.3).
 			</p>
 		</div>
 

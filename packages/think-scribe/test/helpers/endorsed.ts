@@ -1,25 +1,27 @@
 /**
- * Synthetic passkey + v2 session-key endorsement material for the ADR-0065
- * tests: a P-256 "authenticator" whose assertion signs
+ * Synthetic passkey + v3 session-key endorsement material (protocol
+ * ADR-0071: a CWT carried at an entry's protected `kcwt`) for the
+ * endorsed-envelope tests: a P-256 "authenticator" whose assertion signs
  * `authenticatorData ‖ sha256(clientDataJSON)` with the challenge bound to
  * the endorsement's Sig_structure — the same construction as canopy's
  * receipt-verify `endorsed-leaf-fixture` and this package's
  * delegate-webauthn test, so what verifies here verifies at admission.
  */
-import { base64UrlEncode } from '@forestrie/encoding';
+import { base64UrlEncode, encodeCborDeterministic, encodeSigStructure } from '@forestrie/encoding';
 import { normalizeEs256SignatureLowS } from '@forestrie/delegation-cose';
 import {
 	assembleSessionKeyEndorsement,
 	buildSessionKeyEndorsementTbs,
 	type SessionKeyEndorsementTbs
 } from '@forestrie/receipt-verify';
-import type { Es256EnvelopeSigner } from '../../src/forestrie/envelope.ts';
+import type { EnvelopeClaims, Es256EnvelopeSigner } from '../../src/forestrie/envelope.ts';
+import { cborEncode, type CborMap, type CborValue } from '../../src/forestrie/cbor.ts';
 
 export const FLAG_UP = 0x01;
 export const FLAG_UV = 0x04;
 
-/** A fixed 7-day window (unix ms) and an instant inside it. */
-export const WINDOW = { notBefore: 1_790_000_000_000, notAfter: 1_790_604_800_000 };
+/** A fixed 7-day window (NumericDate seconds, as the CWT carries it) and an instant (ms) inside it. */
+export const WINDOW = { nbf: 1_790_000_000, exp: 1_790_604_800 };
 export const INSIDE_MS = 1_790_300_000_000;
 
 export async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
@@ -86,11 +88,11 @@ export async function synthesizeAssertion(
 	return { authenticatorData, clientDataJSON, signature };
 }
 
-/** `root` endorses `sessionPublicKeyXY` for `window` (ADR-0065 §3 v2). */
+/** `root` endorses `sessionPublicKeyXY` for `window` (ADR-0071 version 3). */
 export async function buildEndorsement(
 	root: CryptoKeyPair,
 	sessionPublicKeyXY: Uint8Array,
-	window: { notBefore: number; notAfter: number } = WINDOW,
+	window: { nbf: number; exp: number } = WINDOW,
 	opts?: { flags?: number; tbsOverride?: SessionKeyEndorsementTbs }
 ): Promise<Uint8Array> {
 	const rootXy = await exportXy(root.publicKey);
@@ -113,9 +115,9 @@ export interface PasskeyCustody {
 	endorsement: Uint8Array;
 }
 
-/** A passkey root, an endorsed session key, and the v2 endorsement between them. */
+/** A passkey root, an endorsed session key, and the v3 endorsement between them. */
 export async function passkeyCustody(opts?: {
-	window?: { notBefore: number; notAfter: number };
+	window?: { nbf: number; exp: number };
 	flags?: number;
 }): Promise<PasskeyCustody> {
 	const root = await generateP256();
@@ -125,4 +127,48 @@ export async function passkeyCustody(opts?: {
 		flags: opts?.flags
 	});
 	return { root, rootXy: await exportXy(root.publicKey), session, sessionSigner, endorsement };
+}
+
+/**
+ * A token whose protected header and payload the test chooses, signed by the
+ * passkey with a valid assertion over exactly those bytes: for the refusals
+ * the strict builder will not produce (a version 2 token, a malformed window).
+ */
+export async function assembleCustomEndorsement(
+	root: CryptoKeyPair,
+	protectedMap: Map<number, unknown>,
+	payloadMap: Map<unknown, unknown>
+): Promise<Uint8Array> {
+	const protectedBstr = encodeCborDeterministic(protectedMap);
+	const payloadBstr = encodeCborDeterministic(payloadMap);
+	const sigStructureBytes = encodeSigStructure(protectedBstr, new Uint8Array(0), payloadBstr);
+	const assertion = await synthesizeAssertion(root, sigStructureBytes);
+	return assembleSessionKeyEndorsement({
+		tbs: { protectedBstr, payloadBstr, sigStructureBytes },
+		...assertion
+	});
+}
+
+/**
+ * An ES256 entry signed by `signer` whose PROTECTED header carries `kcwt`
+ * exactly as given (any CBOR value): the way to put a token the builder would
+ * refuse, or a value that is not a COSE message, under the session signature.
+ */
+export async function signedEntryWithProtected(
+	claims: EnvelopeClaims,
+	signer: Es256EnvelopeSigner & { xy: Uint8Array },
+	extra: [number, CborValue][]
+): Promise<Uint8Array> {
+	const protectedMap: CborMap = new Map<number, CborValue>([
+		[1, -7],
+		[3, 'application/json'],
+		[4, signer.xy.slice(0, 32)],
+		...extra
+	]);
+	const protectedBytes = cborEncode(protectedMap);
+	const payload = new TextEncoder().encode(JSON.stringify(claims));
+	const signature = await signer.sign(
+		cborEncode(['Signature1', protectedBytes, new Uint8Array(0), payload])
+	);
+	return cborEncode([protectedBytes, new Map(), payload, signature]);
 }

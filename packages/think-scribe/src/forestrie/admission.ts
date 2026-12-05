@@ -3,13 +3,19 @@
  * 3.3) and the offline verifier's first rung, mirroring canopy SCRAPI
  * admission's `resolveEndorsedStatementSigner` (ADR-0065 §4) step for step:
  *
- * 1. **No `-65801` entry**: the signer is the pinned ROOT — kid == root x,
- *    signature under the root (4a custody; canopy binds to `grantData`).
- * 2. **`-65801` present**: the entry MUST verify as a v2 session-key
- *    endorsement under the pinned root (kid pinned to root x, UV per policy),
- *    its window must contain the clock (with canopy's `notBefore` skew), and
- *    the signer becomes the ENDORSED SESSION key — kid == session x,
- *    signature under the session key.
+ * 1. **No `kcwt` in the protected header**: the signer is the pinned ROOT —
+ *    kid == root x, signature under the root (4a custody; canopy binds to
+ *    `grantData`).
+ * 2. **Protected `kcwt` present**: the token MUST verify as a version 3
+ *    session-key endorsement under the pinned root (protocol ADR-0071: kid
+ *    pinned to root x, UV per policy), its window must contain the clock (with
+ *    canopy's `nbf` skew), and the signer becomes the ENDORSED SESSION key —
+ *    kid == session x, signature under the session key.
+ *
+ * The endorsement is read from the PROTECTED header only. The unprotected
+ * header is never read (ADR-0072 D4, V45): a `kcwt`, `-65801` or `-65800`
+ * there is not an endorsement and refuses nothing. A protected `-65801`,
+ * retired, is `endorsement_invalid` (ADR-0077).
  *
  * A present-but-invalid endorsement is refused with the §4 reason and NEVER
  * falls back to the root binding. There is exactly one source for the
@@ -30,6 +36,7 @@ import {
 	type EndorsementAdmissionReason
 } from '@forestrie/receipt-verify';
 import {
+	EnvelopeEndorsementInvalidError,
 	EnvelopeError,
 	envelopeEndorsement,
 	verifyAttestedInputEs256,
@@ -37,7 +44,7 @@ import {
 } from './envelope.ts';
 
 /**
- * canopy's tolerance for a `notBefore` slightly ahead of the verifier's
+ * canopy's tolerance for an `nbf` slightly ahead of the verifier's
  * clock (`ENDORSEMENT_NOT_BEFORE_SKEW_MS` in canopy-api `endorsed-signer.ts`).
  * Kept numerically identical so the pre-flight admits exactly what canopy
  * admits.
@@ -64,7 +71,7 @@ export interface ResolveEnvelopeSignerOptions {
 	requireUserVerification: boolean;
 	/**
 	 * The window check. Admission (the DO, canopy) checks against ITS clock
-	 * with canopy's `notBefore` skew. An OFFLINE verifier must pass
+	 * with canopy's `nbf` skew. An OFFLINE verifier must pass
 	 * `'receipt-rung'` instead: a valid receipt verifies forever, so the
 	 * window is checked against the receipted idtimestamp inside
 	 * `verifyEndorsedLeaf`, never against wall-clock — this resolver then
@@ -82,13 +89,14 @@ export type EnvelopeSignerResolution =
 			kind: 'endorsed';
 			signerPublicKeyXY: Uint8Array;
 			endorsement: Uint8Array;
-			notBefore: number;
-			notAfter: number;
+			/** The endorsement window, NumericDate seconds: `nbf` inclusive, `exp` exclusive. */
+			nbf: number;
+			exp: number;
 	  };
 
 /**
  * Resolve which key an ES256 envelope must verify under, from the envelope's
- * own -65801 entry (or its absence) and the pinned root. Pure over bytes and
+ * own protected `kcwt` (or its absence) and the pinned root. Pure over bytes and
  * the injected clock; throws {@link EndorsementAdmissionError} with the §4
  * reason, {@link EnvelopeError} on structural faults. Does not verify the
  * leaf signature itself — see {@link admitAttestedInputEs256}.
@@ -104,7 +112,7 @@ export async function resolveEnvelopeSigner(
 	try {
 		endorsement = envelopeEndorsement(envelope);
 	} catch (err) {
-		if (err instanceof EnvelopeError && /-65801/.test(err.message))
+		if (err instanceof EnvelopeEndorsementInvalidError)
 			throw new EndorsementAdmissionError('endorsement_invalid', err.message);
 		throw err;
 	}
@@ -140,7 +148,7 @@ export async function resolveEnvelopeSigner(
 		if (!window.ok)
 			throw new EndorsementAdmissionError(
 				window.reason,
-				`window [${verified.notBefore}, ${verified.notAfter}] vs clock ${opts.clock.nowMs}`
+				`window [${verified.nbf}, ${verified.exp}) s vs clock ${opts.clock.nowMs}`
 			);
 	}
 
@@ -148,8 +156,8 @@ export async function resolveEnvelopeSigner(
 		kind: 'endorsed',
 		signerPublicKeyXY: verified.sessionPublicKeyXY,
 		endorsement,
-		notBefore: verified.notBefore,
-		notAfter: verified.notAfter
+		nbf: verified.nbf,
+		exp: verified.exp
 	};
 }
 

@@ -43,17 +43,23 @@
  * logs and the smoke harnesses.
  *
  * Under passkey custody (ADR-0065, plan-2608-14) the ES256 envelope is signed
- * by the endorsed SESSION key and carries the passkey's v2 session-key
- * endorsement in its UNPROTECTED header at label -65801
- * ({@link COSE_LABEL_SESSION_KEY_ENDORSEMENT}) — attached by the browser
- * BEFORE signing, so the registered leaf is self-describing: canopy
+ * by the endorsed SESSION key and carries the passkey's version 3
+ * session-key endorsement, a CWT, in its PROTECTED header at `kcwt`
+ * ({@link COSE_LABEL_KCWT}, label 13; protocol ADR-0071) — attached by the
+ * browser BEFORE signing, so the registered leaf is self-describing: canopy
  * admission and any offline auditor resolve the signer from the leaf's own
- * bytes, and nothing verifies a session-signed leaf under the root.
+ * bytes, and nothing verifies a session-signed leaf under the root. The
+ * protected header is inside the Sig_structure and the entry-digest, so the
+ * endorsement cannot be swapped or stripped after the fact. The entry's
+ * UNPROTECTED header is empty and is never read: a `kcwt`, `-65801` or
+ * `-65800` there is not an endorsement and refuses nothing (ADR-0072 D4,
+ * V45); a `-65801` in the protected header, retired, is refused (ADR-0077).
  */
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { secp256k1 } from '@noble/curves/secp256k1.js';
-import { COSE_LABEL_SESSION_KEY_ENDORSEMENT } from '@forestrie/encoding';
-import { cborDecode, cborEncode, type CborMap } from './cbor.ts';
+import { COSE_LABEL_KCWT } from '@forestrie/encoding';
+import { extractLeafEndorsement, ReceiptRefusal } from '@forestrie/receipt-verify';
+import { cborDecode, cborEncode, type CborMap, type CborValue } from './cbor.ts';
 import { saltedCommitmentHex } from '../attestation.ts';
 
 const ALG = 1;
@@ -61,7 +67,7 @@ const CONTENT_TYPE = 3;
 const KID = 4;
 export const COSE_ALG_KS256 = -65799;
 export const COSE_ALG_ES256 = -7;
-export { COSE_LABEL_SESSION_KEY_ENDORSEMENT };
+export { COSE_LABEL_KCWT };
 
 /**
  * Maximum user input, in UTF-8 bytes. Matches the demo's per-entry retention
@@ -131,6 +137,14 @@ export interface VerifiedEnvelopeEs256 {
 }
 
 export class EnvelopeError extends Error {}
+
+/**
+ * The entry carries an endorsement canopy refuses as `endorsement_invalid`:
+ * a protected `-65801` (retired, ADR-0077), a `kcwt` that is not a COSE
+ * message, or a token the envelope reader cannot walk. Present-but-unusable
+ * is never "absent" (ADR-0065 §4: no fallback to the root binding).
+ */
+export class EnvelopeEndorsementInvalidError extends EnvelopeError {}
 
 function sigStructure(protectedBytes: Uint8Array, payload: Uint8Array): Uint8Array {
 	return cborEncode(['Signature1', protectedBytes, new Uint8Array(0), payload]);
@@ -270,20 +284,44 @@ export async function verifyUserEnvelope(envelope: Uint8Array): Promise<Verified
 
 export interface BuildUserEnvelopeEs256Options {
 	/**
-	 * Passkey custody (ADR-0065 §2): the v2 session-key endorsement bytes to
-	 * carry at unprotected label -65801. `signer` is then the endorsed SESSION
-	 * key. Omit under 4a custody (the signer IS the root) — nothing is
-	 * attached, and canopy binds the leaf to `grantData` as before.
+	 * Passkey custody (ADR-0071): the version 3 session-key endorsement token
+	 * (the CBOR item `assembleSessionKeyEndorsement` returns) to carry in the
+	 * PROTECTED header at `kcwt`. `signer` is then the endorsed SESSION key.
+	 * Omit under 4a custody (the signer IS the root) — nothing is attached, and
+	 * canopy binds the leaf to `grantData` as before.
 	 */
 	endorsement?: Uint8Array;
 }
 
 /**
+ * The endorsement token as the value `kcwt` carries: the COSE message
+ * itself (an array), not a byte string wrapping one. Round-tripped through
+ * the decoder so a token that is not deterministic CBOR, or not an array, is
+ * refused before it is signed into an entry.
+ */
+function kcwtValue(endorsement: Uint8Array): CborValue {
+	if (!(endorsement instanceof Uint8Array) || endorsement.length === 0)
+		throw new EnvelopeError('session-key endorsement must be a non-empty byte string');
+	let value: unknown;
+	try {
+		value = cborDecode(endorsement);
+	} catch (err) {
+		throw new EnvelopeError(`session-key endorsement is not decodable CBOR: ${err}`);
+	}
+	if (!Array.isArray(value) || value.length !== 4)
+		throw new EnvelopeError('session-key endorsement must be a COSE Sign1 (array of 4)');
+	const reencoded = cborEncode(value as CborValue);
+	if (reencoded.length !== endorsement.length || !reencoded.every((b, i) => b === endorsement[i]))
+		throw new EnvelopeError('session-key endorsement is not deterministic CBOR');
+	return value as CborValue;
+}
+
+/**
  * Build an ES256 envelope with the user's P-256 key (Phase 4a), optionally
- * carrying the session-key endorsement (ADR-0065). The unprotected header is
- * outside the Sig_structure, so the endorsement does not change what the
- * session key signs — but it is committed by the leaf's content hash once
- * registered, so it cannot be swapped after the fact either (§5).
+ * carrying the session-key endorsement (ADR-0071) at protected `kcwt`. The
+ * protected header is inside the Sig_structure, so the session key signs over
+ * the endorsement, and the entry-digest commits it. The unprotected header is
+ * always empty (ADR-0072 D4: nothing unprotected is committed).
  */
 export async function buildUserEnvelopeEs256(
 	claims: EnvelopeClaims,
@@ -298,43 +336,44 @@ export async function buildUserEnvelopeEs256(
 	protectedMap.set(ALG, COSE_ALG_ES256);
 	protectedMap.set(CONTENT_TYPE, 'application/json');
 	protectedMap.set(KID, publicKeyXY.slice(0, 32));
+	if (opts?.endorsement !== undefined)
+		protectedMap.set(COSE_LABEL_KCWT, kcwtValue(opts.endorsement));
 	const protectedBytes = cborEncode(protectedMap);
-
-	const unprotected: CborMap = new Map();
-	if (opts?.endorsement !== undefined) {
-		if (!(opts.endorsement instanceof Uint8Array) || opts.endorsement.length === 0)
-			throw new EnvelopeError('session-key endorsement must be a non-empty byte string');
-		unprotected.set(COSE_LABEL_SESSION_KEY_ENDORSEMENT, opts.endorsement);
-	}
 
 	const signature = await signer.sign(sigStructure(protectedBytes, payload));
 	if (signature.length !== 64)
 		throw new EnvelopeError('ES256 signature must be 64 bytes P1363 r‖s');
-	return cborEncode([protectedBytes, unprotected, payload, signature]);
+	return cborEncode([protectedBytes, new Map(), payload, signature]);
 }
 
 /**
- * The session-key endorsement an envelope carries at unprotected -65801, or
- * null when absent. Throws {@link EnvelopeError} on an entry that is present
- * but not a byte string — present-but-unusable is never "absent" (ADR-0065
- * §4: no fallback to the root binding).
+ * The session-key endorsement an envelope carries at protected `kcwt`, or
+ * null when absent: the token as its own CBOR item, exactly as
+ * `verifySessionKeyEndorsement` takes it. Read the way canopy reads it
+ * (`extractLeafEndorsement`, ADR-0071 §1, §4): under the strict envelope, from
+ * the protected header only. The unprotected header is not read, so a `kcwt`
+ * or `-65801` there is not an endorsement and is not refused.
+ *
+ * Throws {@link EnvelopeEndorsementInvalidError} for a present-but-unusable
+ * endorsement (a protected `-65801`, or a `kcwt` that is not a COSE message)
+ * and {@link EnvelopeError} for an envelope that is not a Signed Statement.
  */
 export function envelopeEndorsement(envelope: Uint8Array): Uint8Array | null {
-	let decoded;
+	let extracted: ReturnType<typeof extractLeafEndorsement>;
 	try {
-		decoded = cborDecode(envelope);
+		extracted = extractLeafEndorsement(envelope);
 	} catch (err) {
-		throw new EnvelopeError(`envelope is not decodable CBOR: ${err}`);
+		if (err instanceof ReceiptRefusal) {
+			if (err.reason === 'endorsement_invalid')
+				throw new EnvelopeEndorsementInvalidError(`endorsement_invalid: ${err.message}`);
+			throw new EnvelopeError(`${err.reason}: ${err.message}`);
+		}
+		throw err;
 	}
-	if (!Array.isArray(decoded) || decoded.length !== 4)
-		throw new EnvelopeError('envelope is not a COSE Sign1 4-array');
-	const unprotected = decoded[1];
-	if (!(unprotected instanceof Map)) return null;
-	const entry = unprotected.get(COSE_LABEL_SESSION_KEY_ENDORSEMENT);
-	if (entry === undefined) return null;
-	if (!(entry instanceof Uint8Array) || entry.length === 0)
-		throw new EnvelopeError('session-key endorsement (-65801) must be a non-empty byte string');
-	return entry;
+	if (extracted.kind === 'missing') return null;
+	if (extracted.kind === 'invalid')
+		throw new EnvelopeEndorsementInvalidError(`endorsement_invalid: ${extracted.detail}`);
+	return extracted.endorsement;
 }
 
 /**

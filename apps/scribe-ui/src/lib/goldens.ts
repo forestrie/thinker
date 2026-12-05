@@ -24,7 +24,7 @@ import {
 	assembleSessionKeyEndorsement,
 	buildSessionKeyEndorsementTbs,
 	extractLeafEndorsement,
-	SESSION_KEY_ENDORSEMENT_CONTENT_TYPE,
+	SESSION_KEY_ENDORSEMENT_TYP,
 	spkiToPublicKeyXY,
 	verifySessionKeyEndorsement,
 	webauthnSignatureToP1363LowS
@@ -382,14 +382,15 @@ export async function captureGolden(identity: CaptureIdentity): Promise<GoldenCa
 	};
 }
 
-// --- v2 session-key endorsement golden (plan-2608-14 3.4 → 1.3) -------------
+// --- v3 session-key endorsement golden (plan-2608-14 3.4 → 1.3; ADR-0071) -----
 
 /**
- * Fixed 7-day window (unix ms) — the same family as receipt-verify's
- * endorsed-leaf fixture, so the golden slots straight into that suite and
- * canopy-api's admission specs with a leaf time of 1_790_300_000_000.
+ * Fixed 7-day window (NumericDate seconds, as the CWT carries it) — the same
+ * family as receipt-verify's endorsed-leaf fixture, so the golden slots
+ * straight into that suite and canopy-api's admission specs with a leaf time
+ * of 1_790_300_000_000 ms.
  */
-const GOLDEN_WINDOW = { notBefore: 1_790_000_000_000, notAfter: 1_790_604_800_000 };
+const GOLDEN_WINDOW = { nbf: 1_790_000_000, exp: 1_790_604_800 };
 const GOLDEN_NONCE = '00112233445566778899aabbccddeeff';
 const GOLDEN_INPUT = 'golden: what is a transparency log?';
 
@@ -401,13 +402,15 @@ export interface EndorsementGoldenCapture {
 	rpId: string;
 	authenticator: string;
 	alg: 'ES256_WEBAUTHN';
-	contentType: string;
+	/** The token's `typ` (protected header label 16): names version 3. */
+	typ: string;
 	rootX: string;
 	rootY: string;
 	sessionX: string;
 	sessionY: string;
-	notBefore: string;
-	notAfter: string;
+	/** NumericDate seconds, decimal strings: `nbf` inclusive, `exp` exclusive. */
+	nbf: string;
+	exp: string;
 	endorsement: {
 		coseSign1: string;
 		protectedHeader: string;
@@ -418,7 +421,7 @@ export interface EndorsementGoldenCapture {
 		clientDataJSON: string;
 		signature: string;
 	};
-	/** A per-turn envelope signed by the session key, carrying the endorsement at -65801. */
+	/** A per-turn envelope signed by the session key, carrying the endorsement at protected `kcwt`. */
 	leaf: {
 		coseSign1: string;
 		kid: string;
@@ -428,11 +431,11 @@ export interface EndorsementGoldenCapture {
 }
 
 /**
- * Capture a REAL-authenticator v2 session-key endorsement (ADR-0065 §3) —
- * ONE gesture — over a throwaway session key, verify it under the root with
- * UV enforced, then sign a golden per-turn leaf with that session key
- * carrying the endorsement at -65801 and verify the leaf under the session
- * key. Throws if either fails: an unverifiable golden must never download.
+ * Capture a REAL-authenticator version 3 session-key endorsement (protocol
+ * ADR-0071) — ONE gesture — over a throwaway session key, verify it under the
+ * root with UV enforced, then sign a golden per-turn leaf with that session key
+ * carrying the endorsement at protected `kcwt` and verify the leaf under the
+ * session key. Throws if either fails: an unverifiable golden must never download.
  */
 export async function captureEndorsementGolden(
 	identity: CaptureIdentity
@@ -492,26 +495,26 @@ export async function captureEndorsementGolden(
 	const leafVerified = await verifyUserEnvelopeEs256(leaf, verified.sessionPublicKeyXY);
 	const extracted = extractLeafEndorsement(leaf);
 	if (extracted.kind !== 'ok' || bytesToHex(extracted.endorsement) !== bytesToHex(endorsement))
-		throw new Error('golden leaf does not carry the endorsement at -65801');
+		throw new Error('golden leaf does not carry the endorsement at protected kcwt');
 
 	return {
 		description:
-			'Real-authenticator v2 session-key endorsement golden (ADR-0065 §3, plan-2608-14 3.4/1.3). ' +
+			'Real-authenticator version 3 session-key endorsement golden (protocol ADR-0071, plan-2608-14 3.4/1.3). ' +
 			'Captured via scribe-ui /goldens with one passkey gesture over a throwaway session key; ' +
 			'the leaf is the canonical thinker per-turn envelope signed by that session key with the ' +
-			'endorsement at unprotected -65801. Window matches receipt-verify endorsed-leaf-fixture.',
+			'endorsement at protected kcwt (13) and an empty unprotected header. Window matches receipt-verify endorsed-leaf-fixture.',
 		capturedAt: new Date().toISOString(),
 		origin: identity.origin,
 		rpId: identity.rpId,
 		authenticator: identity.authenticator,
 		alg: 'ES256_WEBAUTHN',
-		contentType: SESSION_KEY_ENDORSEMENT_CONTENT_TYPE,
+		typ: SESSION_KEY_ENDORSEMENT_TYP,
 		rootX: bytesToHex(rootX),
 		rootY: bytesToHex(rootY),
 		sessionX: bytesToHex(sessionXY.slice(0, 32)),
 		sessionY: bytesToHex(sessionXY.slice(32, 64)),
-		notBefore: String(GOLDEN_WINDOW.notBefore),
-		notAfter: String(GOLDEN_WINDOW.notAfter),
+		nbf: String(GOLDEN_WINDOW.nbf),
+		exp: String(GOLDEN_WINDOW.exp),
 		endorsement: {
 			coseSign1: bytesToHex(endorsement),
 			protectedHeader: bytesToHex(tbs.protectedBstr),

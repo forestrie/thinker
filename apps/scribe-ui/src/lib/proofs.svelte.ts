@@ -312,7 +312,7 @@ export class ProofPanel implements EndorsementProvider {
 		if (!rootHex) throw new Error('no passkey record to post');
 		const sessionXY = await this.#userRoot.publicKeyXY();
 		let current = opts.force ? null : await this.#passkey!.currentEndorsement(sessionXY);
-		if (!current || endorsementPhase(current.notAfter, Date.now()) === 'expired') {
+		if (!current || endorsementPhase(current.exp * 1000, Date.now()) === 'expired') {
 			if (opts.prompt === false) throw new GestureRequiredError();
 			current = await this.#passkey!.ensureEndorsement(sessionXY, { force: opts.force });
 		}
@@ -321,7 +321,7 @@ export class ProofPanel implements EndorsementProvider {
 			endorsementB64: current.endorsementB64
 		});
 		this.#postedEndorsementB64 = current.endorsementB64;
-		this.endorsementExpiresAt = current.notAfter;
+		this.endorsementExpiresAt = current.exp * 1000;
 		this.custody = 'passkey';
 		this.onboarding = 'registered';
 		this.onboardingDetail = null;
@@ -337,7 +337,7 @@ export class ProofPanel implements EndorsementProvider {
 	async forTurn(sessionPublicKeyXY: Uint8Array): Promise<Uint8Array | null> {
 		if (this.custody !== 'passkey' || !this.#passkey) return null;
 		const current = await this.#passkey.ensureEndorsement(sessionPublicKeyXY);
-		this.endorsementExpiresAt = current.notAfter;
+		this.endorsementExpiresAt = current.exp * 1000;
 		if (current.endorsementB64 !== this.#postedEndorsementB64) {
 			const rootHex = await this.#passkey.publicKeyXYHex();
 			if (rootHex)
@@ -673,7 +673,7 @@ export class ProofPanel implements EndorsementProvider {
 			// claim of them — the same out-of-band provenance rule as the agent
 			// key. Under passkey custody the trust root is the passkey; the
 			// envelope signer (the endorsed session key) is resolved from each
-			// statement's OWN -65801 endorsement (ADR-0065 §5) — nothing from
+			// statement's OWN protected-`kcwt` endorsement (ADR-0071) — nothing from
 			// the export, and nothing from this browser's session key, is
 			// trusted for that. Under 4a the root is the WebCrypto key itself.
 			const sessionXY = await this.#userRoot.publicKeyXY();
