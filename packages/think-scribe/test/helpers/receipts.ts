@@ -42,12 +42,14 @@ export function idtimestampForUnixMs(unixMs: number): bigint {
 /**
  * The receipt for a leaf whose entry-digest is `entryDigest`, sequenced at
  * `unixMs`, signed by `sealer` (the log owner's key, trusted directly: the
- * known-log-key rung).
+ * known-log-key rung). `extras` are unprotected-header entries of the receipt,
+ * such as `{1000: cert}`, the delegation certificate a wallet-owned log carries.
  */
 export async function signedReceipt(
 	entryDigest: Uint8Array,
 	sealer: CryptoKeyPair,
-	unixMs: number
+	unixMs: number,
+	extras: Record<number, unknown> = {}
 ): Promise<Uint8Array> {
 	const tsLeafData = encodeTsLeafData(idtimestampForUnixMs(unixMs));
 	const peak = await leafValue(subtleHasher(), 0n, tsLeafData, entryDigest);
@@ -67,7 +69,7 @@ export async function signedReceipt(
 	);
 	return encodeInclusionReceipt({
 		protectedHeader,
-		extras: new Map(),
+		extras: new Map(Object.entries(extras).map(([label, value]) => [Number(label), value])),
 		proofs: [{ mmrIndex: 0n, path: [], tsLeafData }],
 		signature: normalizeEs256SignatureLowS(raw)
 	});

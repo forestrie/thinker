@@ -395,8 +395,8 @@ async function main() {
 	);
 	check(
 		'verifier walked the user leaf',
-		clean.stdout.includes('user-leaf-inclusion'),
-		'user-leaf-delegation → window → signature → inclusion'
+		clean.stdout.includes('user-leaf-receipt'),
+		'user-leaf-receipt: delegation, coverage, signature, inclusion'
 	);
 
 	// 10. Corrupt the USER leaf's receipt → its verification chain fails.

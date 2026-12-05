@@ -8,9 +8,17 @@
  * receipts (helpers/receipts.ts), not only the stages before the signature.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
+import { keccak_256 } from '@noble/hashes/sha3.js';
+import { secp256k1 } from '@noble/curves/secp256k1.js';
+import { encodeCborDeterministic } from '@forestrie/encoding';
+import { buildDelegationCertificateKs256 } from '@forestrie/delegation-cose';
 import { statementEntryDigest } from '@forestrie/receipt-verify';
 import { buildSignedStatement } from '../src/forestrie/cose.ts';
-import { buildUserEnvelopeEs256, inputCommitment } from '../src/forestrie/envelope.ts';
+import {
+	buildUserEnvelope,
+	buildUserEnvelopeEs256,
+	inputCommitment
+} from '../src/forestrie/envelope.ts';
 import { cborDecode, cborEncode } from '../src/forestrie/cbor.ts';
 import {
 	verifyUserLeafReceipt,
@@ -229,3 +237,72 @@ describe('the plain ES256 user leaf (4a custody)', () => {
 		expect(check(result, 'user-leaf-receipt')).toMatchObject({ ok: true });
 	});
 });
+
+describe('the wallet-owned user leaf (KS256, delegation certificate at 1000)', () => {
+	const claims = {
+		inputHash: inputCommitment(NONCE, INPUT),
+		sessionId: 'session-1',
+		issuedAt: '2026-08-29T09:00:00.000Z',
+		nonce: NONCE
+	};
+	const walletKey = new Uint8Array(32).fill(7);
+	const addressOf = (key: Uint8Array) =>
+		keccak_256(secp256k1.getPublicKey(key, false).slice(1)).slice(-20);
+
+	/** The receipt for `entry`, sealed by `sealer` under a certificate the wallet signed. */
+	async function walletReceipt(entry: Uint8Array, sealer: CryptoKeyPair): Promise<UserLeafStub> {
+		const xy = await exportXy(sealer.publicKey);
+		const certificate = await buildDelegationCertificateKs256(
+			{
+				logIdHex32: '0d1f2e3c4b5a69788796a5b4c3d2e1f0',
+				mmrStart: 0n,
+				mmrEnd: 1000n,
+				delegatedPublicKeyCbor: encodeCborDeterministic(
+					new Map<number, unknown>([
+						[1, 2],
+						[-1, 1],
+						[-2, xy.slice(0, 32)],
+						[-3, xy.slice(32)]
+					])
+				),
+				issuedAt: Math.floor(INSIDE_MS / 1000) - 60,
+				ttlSeconds: 3600
+			},
+			addressOf(walletKey),
+			[...walletKey].map((b) => b.toString(16).padStart(2, '0')).join('')
+		);
+		const receipt = await signedReceipt(await statementEntryDigest(entry), sealer, INSIDE_MS, {
+			1000: certificate
+		});
+		return { state: 'receipted', receiptB64: b64(receipt) };
+	}
+
+	it('verifies under the wallet address through the delegated sealer key', async () => {
+		const entry = buildUserEnvelope(claims, walletKey);
+		const userLeaf = await walletReceipt(entry, await generateP256());
+		const result = await verifyUserLeafReceipt(b64(entry), userLeaf, addressOf(walletKey));
+		expect(result.checks.filter((c) => !c.ok)).toEqual([]);
+		expect(check(result, 'user-leaf-receipt')?.detail).toMatch(/under the user's wallet/);
+	});
+
+	it('is refused under a different wallet address', async () => {
+		const entry = buildUserEnvelope(claims, walletKey);
+		const userLeaf = await walletReceipt(entry, await generateP256());
+		const result = await verifyUserLeafReceipt(
+			b64(entry),
+			userLeaf,
+			addressOf(new Uint8Array(32).fill(9))
+		);
+		expect(check(result, 'user-leaf-receipt')?.ok).toBe(false);
+	});
+
+	it('is refused for a statement other than the one receipted', async () => {
+		const entry = buildUserEnvelope(claims, walletKey);
+		const userLeaf = await walletReceipt(entry, await generateP256());
+		const other = buildUserEnvelope({ ...claims, sessionId: 'session-2' }, walletKey);
+		const result = await verifyUserLeafReceipt(b64(other), userLeaf, addressOf(walletKey));
+		expect(check(result, 'user-leaf-receipt')?.ok).toBe(false);
+	});
+});
+
+type UserLeafStub = { state: string; receiptB64: string };
