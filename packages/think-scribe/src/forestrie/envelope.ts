@@ -61,6 +61,9 @@ import { COSE_LABEL_KCWT } from '@forestrie/encoding';
 import {
 	byteStringContent,
 	extractLeafEndorsement,
+	protectedByteStringContent,
+	protectedHeaderAlg,
+	protectedHeaderItem,
 	readStatementEnvelope,
 	ReceiptRefusal
 } from '@forestrie/receipt-verify';
@@ -206,6 +209,8 @@ function splitEnvelope(envelope: Uint8Array): {
 	protectedBytes: Uint8Array;
 	payload: Uint8Array;
 	signature: Uint8Array;
+	alg: number | null;
+	kid: Uint8Array | null;
 } {
 	let split: ReturnType<typeof readStatementEnvelope>;
 	try {
@@ -230,7 +235,22 @@ function splitEnvelope(envelope: Uint8Array): {
 	}
 	if (payload === null || signature === null)
 		throw new EnvelopeError('envelope payload/signature must be byte strings');
-	return { protectedBytes: split.protectedHeader, payload, signature };
+	// alg and kid are read the way canopy reads them (leaf-admission 5.5): a
+	// protected header with a text label, a simple value, a float, a tag or an
+	// indefinite length is admitted, so the subset decoder must not read it.
+	let alg: number | null;
+	let kid: Uint8Array | null;
+	try {
+		const algValue = protectedHeaderAlg(split);
+		alg = algValue === null ? null : Number(algValue);
+		const kidItem = protectedHeaderItem(split, KID);
+		kid = kidItem === null ? null : protectedByteStringContent(kidItem);
+	} catch (err) {
+		if (err instanceof ReceiptRefusal)
+			throw new EnvelopeError(`envelope protected header is not readable: ${err.message}`);
+		throw err;
+	}
+	return { protectedBytes: split.protectedHeader, payload, signature, alg, kid };
 }
 
 /**
@@ -239,10 +259,8 @@ function splitEnvelope(envelope: Uint8Array): {
  * this before the alg-specific verifier runs.
  */
 export function userEnvelopeAlg(envelope: Uint8Array): number {
-	const { protectedBytes } = splitEnvelope(envelope);
-	const header = cborDecode(protectedBytes);
-	const alg = header instanceof Map ? header.get(ALG) : undefined;
-	if (typeof alg !== 'number') throw new EnvelopeError('envelope protected header has no alg');
+	const { alg } = splitEnvelope(envelope);
+	if (alg === null) throw new EnvelopeError('envelope protected header has no alg');
 	return alg;
 }
 
@@ -281,14 +299,11 @@ export function buildUserEnvelope(claims: EnvelopeClaims, privateKey: Uint8Array
  * principal is the caller's job.
  */
 export async function verifyUserEnvelope(envelope: Uint8Array): Promise<VerifiedEnvelope> {
-	const { protectedBytes, payload, signature } = splitEnvelope(envelope);
+	const { protectedBytes, payload, signature, alg, kid } = splitEnvelope(envelope);
 	if (!(signature instanceof Uint8Array) || signature.length !== 65)
 		throw new EnvelopeError('envelope signature must be 65 bytes r‖s‖v');
 
-	const header = cborDecode(protectedBytes);
-	if (!(header instanceof Map) || header.get(ALG) !== COSE_ALG_KS256)
-		throw new EnvelopeError('envelope alg must be KS256 (-65799)');
-	const kid = header.get(KID);
+	if (alg !== COSE_ALG_KS256) throw new EnvelopeError('envelope alg must be KS256 (-65799)');
 	if (!(kid instanceof Uint8Array) || kid.length !== 20)
 		throw new EnvelopeError('envelope kid must be the 20-byte signer address');
 
@@ -422,14 +437,11 @@ export async function verifyUserEnvelopeEs256(
 ): Promise<VerifiedEnvelopeEs256> {
 	if (rootPublicKeyXY.length !== 64)
 		throw new EnvelopeError('root public key must be 64 bytes x‖y');
-	const { protectedBytes, payload, signature } = splitEnvelope(envelope);
+	const { protectedBytes, payload, signature, alg, kid } = splitEnvelope(envelope);
 	if (!(signature instanceof Uint8Array) || signature.length !== 64)
 		throw new EnvelopeError('envelope signature must be 64 bytes P1363 r‖s');
 
-	const header = cborDecode(protectedBytes);
-	if (!(header instanceof Map) || header.get(ALG) !== COSE_ALG_ES256)
-		throw new EnvelopeError('envelope alg must be ES256 (-7)');
-	const kid = header.get(KID);
+	if (alg !== COSE_ALG_ES256) throw new EnvelopeError('envelope alg must be ES256 (-7)');
 	if (!(kid instanceof Uint8Array) || kid.length !== 32)
 		throw new EnvelopeError("envelope kid must be the root key's 32-byte x coordinate");
 	const rootX = rootPublicKeyXY.slice(0, 32);
