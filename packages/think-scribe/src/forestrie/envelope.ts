@@ -177,11 +177,14 @@ const hexOf = (bytes: Uint8Array): string => {
  *
  * workId is the hash of the RECEIVED bytes by design, not the id the lane
  * commits to: that is the entry-digest, which excludes the unprotected
- * header (ADR-0072 D2, D4; ADR-0077). The two never coincide: the
- * entry-digest hashes the d2 84-framed data-hash input with the
- * unprotected header replaced by a0, while workId hashes the bytes as
- * received (thinker's untagged envelopes start 84). workId is thinker's
- * own name for the turn, never the lane's status or leaf id. The browser
+ * header (ADR-0072 D2, D4; ADR-0077). The two differ for the untagged
+ * envelopes thinker builds: the entry-digest hashes the d2 84-framed
+ * data-hash input with the unprotected header replaced by a0, while
+ * workId hashes the bytes as received (those start 84). They coincide
+ * only for a tagged (tag 18) envelope with an empty unprotected header,
+ * whose received bytes are exactly the data-hash input. workId is
+ * thinker's own name for the received bytes, never the lane's status or
+ * leaf id. The browser
  * mirrors this definition (apps/scribe-ui/src/lib/envelope.ts), so the
  * two stay in step.
  */
