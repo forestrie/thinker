@@ -48,6 +48,7 @@ import {
 import { DelegateError, delegateSealing } from './forestrie/delegate.ts';
 import {
 	COSE_ALG_ES256,
+	EnvelopeEndorsementInvalidError,
 	EnvelopeError,
 	userEnvelopeAlg,
 	verifyAttestedInput
@@ -1655,6 +1656,13 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 				// surfaced before the turn is spent so the browser can re-endorse.
 				if (err instanceof EndorsementAdmissionError)
 					return Response.json({ error: err.message, reason: err.reason }, { status: 403 });
+				// The alg peek reads the envelope first, so a protected -65801 surfaces
+				// here before admission can map it.
+				if (err instanceof EnvelopeEndorsementInvalidError)
+					return Response.json(
+						{ error: err.message, reason: 'endorsement_invalid' },
+						{ status: 403 }
+					);
 				if (err instanceof EnvelopeError) return new Response(err.message, { status: 400 });
 				if (err instanceof CapExceeded)
 					// 429, not 402: a daily cap is not a top-up the wallet can pay off

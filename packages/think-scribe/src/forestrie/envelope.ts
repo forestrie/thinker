@@ -201,8 +201,13 @@ function splitEnvelope(envelope: Uint8Array): {
 	try {
 		split = readStatementEnvelope(envelope);
 	} catch (err) {
-		if (err instanceof ReceiptRefusal)
+		if (err instanceof ReceiptRefusal) {
+			// A retired protected -65801 is canopy's endorsement_invalid, not an
+			// undecodable entry: keep the reason so /turn answers 403, not 400.
+			if (err.reason === 'endorsement_invalid')
+				throw new EnvelopeEndorsementInvalidError(`endorsement_invalid: ${err.message}`);
 			throw new EnvelopeError(`envelope is not decodable CBOR: ${err.message}`);
+		}
 		throw err;
 	}
 	let payload: Uint8Array | null;

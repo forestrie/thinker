@@ -21,6 +21,7 @@ import {
 	EnvelopeEndorsementInvalidError,
 	envelopeEndorsement,
 	inputCommitment,
+	userEnvelopeAlg,
 	verifyUserEnvelopeEs256,
 	type EnvelopeClaims
 } from '../src/forestrie/envelope.ts';
@@ -243,5 +244,7 @@ describe('the protocol vectors (ADR-0072 D4, ADR-0077, V45)', () => {
 		'reject/protected-label-65801-array'
 	])('%s is refused as endorsement_invalid, however the label is written', (name) => {
 		expect(() => envelopeEndorsement(entry(name).bytes)).toThrow(EnvelopeEndorsementInvalidError);
+		// The /turn route peeks the alg first: it must keep the refusal's reason.
+		expect(() => userEnvelopeAlg(entry(name).bytes)).toThrow(EnvelopeEndorsementInvalidError);
 	});
 });
