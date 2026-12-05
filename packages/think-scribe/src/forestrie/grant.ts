@@ -1,7 +1,7 @@
 /**
  * Grant acquisition seam (plan T4/T10). Cut 1 is "configured": the completed
  * grant — a transparent statement carrying its own inclusion receipt
- * (unprotected header 396) — is provisioned out-of-band by
+ * (its receipts at unprotected 394, protocol ADR-0072 D5) — is provisioned out-of-band by
  * `scripts/provision.sh grant <agent x‖y>` and handed to the Worker as an
  * env secret. Later cuts swap in a requesting provider (x402 onboard, §9-C)
  * behind the same interface.

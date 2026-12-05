@@ -69,7 +69,7 @@ async function main() {
 	check(
 		'register 303 accepted',
 		reg.ok && !!regBody.statusUrl,
-		regBody.contentHash ?? JSON.stringify(regBody)
+		regBody.entryDigest ?? JSON.stringify(regBody)
 	);
 	check('kid matches identity', regBody.kid === identity.kid);
 	if (!reg.ok) return;

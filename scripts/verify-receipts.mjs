@@ -5,20 +5,23 @@
 //   user-envelope       the user's signature over their input COMMITMENT —
 //                       ES256 under the export's user root key (Phase 4a) or,
 //                       under passkey custody, under the session key the
-//                       leaf's OWN -65801 endorsement names (ADR-0065) —
+//                       leaf's OWN protected-kcwt endorsement names (protocol
+//                       ADR-0071) —
 //                       or legacy KS256 recovered against the wcc-1 principal
 //   statement-signature the agent's ES256 COSE Sign1 over the work statement
 //   receipt             inclusion proof + sealed checkpoint + delegation cert
-//                       under the known log key (@forestrie/receipt-verify)
+//                       under the known log key (@forestrie/receipt-verify),
+//                       against the statement's entry-digest (ADR-0072 D2);
+//                       the idtimestamp is the receipt's own (D1)
 //   work-binding        workId = H(envelope); the statement names it
 //   input-binding       (proof bundles only) the holder's plaintext opens the
 //                       envelope's H(nonce ‖ input) commitment
 //   user-leaf-*         (O4 separate mode, M5) the envelope's OWN leaf on the
-//                       user's log: KS256 delegation cert under the wallet →
-//                       coverage window → sealer signature → inclusion; or,
-//                       for an endorsed leaf, receipt-verify's single rung
-//                       root → endorsement → session key → leaf → window vs
-//                       the receipted idtimestamp → inclusion (ADR-0065 §5)
+//                       user's log: one receipt-verify call under the wallet
+//                       address or the root key; or, for an endorsed leaf,
+//                       receipt-verify's single rung root → endorsement →
+//                       session key → leaf → window vs the receipted
+//                       idtimestamp → inclusion (ADR-0071 §4)
 //   transcript-binding  H(salt ‖ the DO's currently-claimed output) = committed
 //                       outputHash — the check the tamper beat breaks
 //
@@ -145,7 +148,7 @@ for (const work of works) {
 
 	// Passkey custody (ADR-0065): the exported root is the passkey, and each
 	// per-turn envelope carries the passkey's endorsement of its SESSION key
-	// at -65801. The signer chain is resolved from the LEAF BYTES — the
+	// at protected kcwt. The signer chain is resolved from the LEAF BYTES — the
 	// export's `userRootEndorsementB64` is display only and is never read
 	// here. A broken endorsement fails the chain; there is no fall-back to
 	// verifying a session-signed leaf under the root. The endorsement window
@@ -171,7 +174,7 @@ for (const work of works) {
 				checks.push({
 					name: 'session-endorsement',
 					ok: true,
-					detail: `leaf carries the passkey root's endorsement of session key x ${Buffer.from(signer.signerPublicKeyXY.slice(0, 8)).toString('hex')}… (window ${new Date(signer.notBefore).toISOString()} → ${new Date(signer.notAfter).toISOString()})`
+					detail: `leaf carries the passkey root's endorsement of session key x ${Buffer.from(signer.signerPublicKeyXY.slice(0, 8)).toString('hex')}… (window [${new Date(signer.nbf * 1000).toISOString()}, ${new Date(signer.exp * 1000).toISOString()}))`
 				});
 			const verified = await verifyUserEnvelopeEs256(envelope, signer.signerPublicKeyXY);
 			checks.push({
@@ -201,7 +204,7 @@ for (const work of works) {
 
 	const ok = checks.every((c) => c.ok);
 	if (!ok) failed++;
-	console.log(`${ok ? '✔' : '✘'} ${shortId} — entry ${work.entryId}`);
+	console.log(`${ok ? '✔' : '✘'} ${shortId}${work.entryId ? ` — entry ${work.entryId}` : ''}`);
 	for (const check of checks)
 		console.log(
 			`    ${check.ok ? '✓' : '✗'} ${check.name}${check.detail ? ` — ${check.detail}` : ''}`
