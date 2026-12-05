@@ -1856,14 +1856,14 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 					{ x: rootXY.slice(0, 32), y: rootXY.slice(32, 64), curve: 'P-256' },
 					{ requireUserVerification: this.env.USER_ROOT_REQUIRE_UV !== 'false' }
 				);
-				// v2 only (ADR-0065 §3): receipt-verify ≥1.0 rejects the window-less
-				// v1 artifact outright (`wrong_content_type`), so a pre-ADR-0065
-				// browser cannot pin a session key here.
+				// Version 3 only (protocol ADR-0071 §2): receipt-verify refuses
+				// version 2 and earlier outright, so a browser that still issues
+				// those cannot pin a session key here.
 				if (!result.ok)
 					return new Response(`session-key endorsement did not verify: ${result.reason}`, {
 						status: 400
 					});
-				// The window must contain now (canopy's notBefore skew) — an
+				// The window must contain now (canopy's nbf skew) — an
 				// endorsement that would already be refused at admission must not
 				// be pinned as the instance's custody record.
 				const window = checkEndorsementWindow(result, Date.now(), {

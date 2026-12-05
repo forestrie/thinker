@@ -206,8 +206,8 @@ export async function verifyWorkReceipt(
 	 * shape) or, since Phase 4a, the 64-byte P-256 x‖y of the user's log
 	 * root (ES256 shape) — under passkey custody the PASSKEY. Length selects
 	 * the verification rung. Under passkey custody the envelope signer (the
-	 * endorsed session key) is resolved from the envelope's OWN -65801
-	 * endorsement (ADR-0065 §5), never from the export.
+	 * endorsed session key) is resolved from the envelope's OWN protected
+	 * kcwt endorsement (protocol ADR-0071), never from the export.
 	 */
 	userTrustRoot?: Uint8Array | null
 ): Promise<WorkVerifyResult> {
