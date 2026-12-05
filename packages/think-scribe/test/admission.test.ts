@@ -14,9 +14,12 @@ import {
 	EndorsementAdmissionError,
 	ENDORSEMENT_NOT_BEFORE_SKEW_MS,
 	admitAttestedInputEs256,
-	resolveEnvelopeSigner
+	resolveEnvelopeSigner,
+	turnRefusalResponse
 } from '../src/forestrie/admission.ts';
 import {
+	EnvelopeEndorsementInvalidError,
+	EnvelopeError,
 	buildUserEnvelopeEs256,
 	inputCommitment,
 	type EnvelopeClaims
@@ -337,5 +340,31 @@ describe('admitAttestedInputEs256 — the pre-flight the /turn route runs', () =
 		const copy = new Uint8Array(endorsedEnvelope);
 		await admitAttestedInputEs256(endorsedEnvelope, INPUT, opts());
 		expect(hex(endorsedEnvelope)).toBe(hex(copy));
+	});
+});
+
+describe('turnRefusalResponse — what the /turn route tells the browser', () => {
+	it.each([
+		[
+			'an EndorsementAdmissionError',
+			new EndorsementAdmissionError('endorsement_expired', 'x'),
+			403,
+			'endorsement_expired'
+		],
+		[
+			'a protected -65801 (EnvelopeEndorsementInvalidError)',
+			new EnvelopeEndorsementInvalidError('endorsement_invalid: x'),
+			403,
+			'endorsement_invalid'
+		]
+	])('%s: 403 carrying the reason', async (_name, err, status, reason) => {
+		const res = turnRefusalResponse(err);
+		expect(res?.status).toBe(status);
+		expect(((await res?.json()) as { reason: string }).reason).toBe(reason);
+	});
+
+	it("a plain EnvelopeError is a 400, and anything else is not this route's refusal", () => {
+		expect(turnRefusalResponse(new EnvelopeError('bad'))?.status).toBe(400);
+		expect(turnRefusalResponse(new Error('boom'))).toBeUndefined();
 	});
 });

@@ -48,12 +48,11 @@ import {
 import { DelegateError, delegateSealing } from './forestrie/delegate.ts';
 import {
 	COSE_ALG_ES256,
-	EnvelopeEndorsementInvalidError,
 	EnvelopeError,
 	userEnvelopeAlg,
 	verifyAttestedInput
 } from './forestrie/envelope.ts';
-import { EndorsementAdmissionError, admitAttestedInputEs256 } from './forestrie/admission.ts';
+import { admitAttestedInputEs256, turnRefusalResponse } from './forestrie/admission.ts';
 import {
 	buildWorkStatementPayload,
 	newSaltHex,
@@ -1652,18 +1651,8 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 				const admitted = await this.admitAttestedTurn(body.envelopeB64, body.input, principal);
 				return Response.json({ principal, ...admitted });
 			} catch (err) {
-				// An endorsement refusal is canopy's 403 vocabulary (ADR-0065 §4),
-				// surfaced before the turn is spent so the browser can re-endorse.
-				if (err instanceof EndorsementAdmissionError)
-					return Response.json({ error: err.message, reason: err.reason }, { status: 403 });
-				// The alg peek reads the envelope first, so a protected -65801 surfaces
-				// here before admission can map it.
-				if (err instanceof EnvelopeEndorsementInvalidError)
-					return Response.json(
-						{ error: err.message, reason: 'endorsement_invalid' },
-						{ status: 403 }
-					);
-				if (err instanceof EnvelopeError) return new Response(err.message, { status: 400 });
+				const refusal = turnRefusalResponse(err);
+				if (refusal) return refusal;
 				if (err instanceof CapExceeded)
 					// 429, not 402: a daily cap is not a top-up the wallet can pay off
 					// (chat.svelte.ts branches on 402 to offer the proof panel).
