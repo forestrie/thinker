@@ -5,52 +5,51 @@
  * That module is explicitly Node-only: it uses `createPrivateKey` (which imports
  * SEC1 or PKCS#8 EC PEMs) and `nodeSign(..., { dsaEncoding: "ieee-p1363" })`,
  * neither of which exists in workerd. This produces the identical Custodian
- * transparent-statement profile that arbor univocity verifies:
+ * transparent-statement profile that arbor univocity verifies, in the draft -01
+ * form (protocol ADR-0072 D3, D5):
  *
  *   - COSE Sign1, untagged array of 4
  *   - protected header {1: -7} (ES256), wire 0xa10126
- *   - payload = 32-byte SHA-256 of the grant v0 CBOR
+ *   - payload = the 32-byte INNER HASH of the grant's packed fields
+ *     (logId32, flags, maxHeight, minGrowth, ownerLogId32, grantData), which is
+ *     also the grant's entry-digest. NOT SHA-256 of the grant CBOR: a grant
+ *     signed over that matches no leaf and fails `grant_payload_mismatch`.
+ *     The hash is `grantPayloadInnerHash` from @forestrie/grant-builder 0.6.0,
+ *     the one definition, so it refuses a log id whose high 16 bytes are not
+ *     zero (ADR-0076)
  *   - signature = ECDSA P-256 over SHA-256(CBOR(["Signature1", protected, h'',
  *     payload])), raw IEEE P1363 r‖s (64 bytes)
- *   - unprotected header carries an 8-byte zero idtimestamp (-65537) and the
- *     grant v0 CBOR (-65538), in that (canonical, RFC 8949 §4.2.1) key order
+ *   - unprotected header carries the grant's payload form (-65538) and nothing
+ *     else. -65537 (the idtimestamp) is retired: the sequenced grant's receipt
+ *     rides at 394 and carries the idtimestamp in its ts-leaf-data (D1, D5)
  *
- * The wire output matches the Node version's framing except for two things:
- * the 64 signature bytes, which cannot match (ECDSA draws a random `k`, so no
- * two signings agree even on one implementation), and — until
- * `@forestrie/grant-builder` 0.5.0 publishes (canopy#255) — the unprotected
- * key order, since the currently-pinned 0.4.0 Node reference still emits the
- * pre-fix (non-canonical) order. `test/sign-grant.test.ts` proves the
- * equivalence the right way — identical framing content, canonical order on
- * this implementation's own output, and both signatures verify under the same
- * public key.
+ * The wire output matches the Node version byte for byte except the 64
+ * signature bytes, which cannot match (ECDSA draws a random `k`, so no two
+ * signings agree even on one implementation). `test/sign-grant.test.ts` proves
+ * the equivalence the right way: identical framing content, and both signatures
+ * verify under the same public key.
  *
  * WebCrypto's ECDSA sign already emits raw r‖s, so no DER unwrapping is needed;
  * that is exactly what `dsaEncoding: "ieee-p1363"` asks Node for.
  */
 import { appendCborBstr, appendCborText } from '@forestrie/encoding';
+import { grantPayloadInnerHash } from '@forestrie/grant-builder';
 
 /** COSE protected header `{1: -7}` (ES256), canonical wire bytes. */
 const ES256_PROTECTED_HEADER = new Uint8Array([0xa1, 0x01, 0x26]);
-const IDTIMESTAMP_BYTES = 8;
 const ES256_RAW_SIG_BYTES = 64;
-// CBOR negative-int keys (major type 1): -65538 and -65537.
+// CBOR negative-int key (major type 1): -65538.
 const CBOR_KEY_FORESTRIE_GRANT_V0 = [0x3a, 0x00, 0x01, 0x00, 0x01];
-const CBOR_KEY_IDTIMESTAMP = [0x3a, 0x00, 0x01, 0x00, 0x00];
 
 const ECDSA_P256 = { name: 'ECDSA', namedCurve: 'P-256' } as const;
 const ECDSA_SHA256 = { name: 'ECDSA', hash: 'SHA-256' } as const;
-
-async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
-	return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes as BufferSource));
-}
 
 /**
  * The Sig_structure the signature is computed over — exposed so tests (and any
  * future verifier) can check a signature without rebuilding the framing.
  */
-export async function grantSigStructure(grantPayloadBytes: Uint8Array): Promise<Uint8Array> {
-	const payload = await sha256(grantPayloadBytes);
+export function grantSigStructure(grantPayloadBytes: Uint8Array): Uint8Array {
+	const payload = grantPayloadInnerHash(grantPayloadBytes);
 	const sig: number[] = [0x84]; // array(4)
 	appendCborText(sig, 'Signature1');
 	appendCborBstr(sig, ES256_PROTECTED_HEADER);
@@ -60,18 +59,18 @@ export async function grantSigStructure(grantPayloadBytes: Uint8Array): Promise<
 }
 
 /**
- * Sign a grant v0 payload, returning the Custodian-profile COSE Sign1 wire
- * bytes.
+ * Sign a grant payload (over its inner hash), returning the Custodian-profile
+ * COSE Sign1 wire bytes.
  *
- * @param grantPayloadBytes canonical grant v0 CBOR (keys 1-6)
+ * @param grantPayloadBytes canonical grant payload CBOR (keys 1-6)
  * @param privateKey a non-extractable P-256 signing handle (see {@link importAuthorityKey})
  */
 export async function signGrantPayload(
 	grantPayloadBytes: Uint8Array,
 	privateKey: CryptoKey
 ): Promise<Uint8Array> {
-	const payload = await sha256(grantPayloadBytes);
-	const sigStructure = await grantSigStructure(grantPayloadBytes);
+	const payload = grantPayloadInnerHash(grantPayloadBytes);
+	const sigStructure = grantSigStructure(grantPayloadBytes);
 
 	const signature = new Uint8Array(
 		await crypto.subtle.sign(ECDSA_SHA256, privateKey, sigStructure as BufferSource)
@@ -83,11 +82,7 @@ export async function signGrantPayload(
 
 	const out: number[] = [0x84]; // Sign1 array(4)
 	appendCborBstr(out, ES256_PROTECTED_HEADER);
-	out.push(0xa2); // unprotected map(2)
-	// Canonical key order (RFC 8949 §4.2.1; canopy's decoder rejects any other
-	// from `@forestrie/encoding` 0.8.0): -65537 sorts before -65538.
-	out.push(...CBOR_KEY_IDTIMESTAMP);
-	appendCborBstr(out, new Uint8Array(IDTIMESTAMP_BYTES));
+	out.push(0xa1); // unprotected map(1): the grant's payload form, nothing else
 	out.push(...CBOR_KEY_FORESTRIE_GRANT_V0);
 	appendCborBstr(out, grantPayloadBytes);
 	appendCborBstr(out, payload);

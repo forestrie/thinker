@@ -22,20 +22,18 @@
 import {
 	bytesToForestrieGrantBase64,
 	dataLogCreateExtendFlags,
-	HEADER_IDTIMESTAMP,
-	HEADER_RECEIPT,
+	HEADER_RECEIPTS,
 	withRequiresUserVerification
 } from '@forestrie/grant-builder';
 import {
 	encodeCborDeterministic,
-	encodeGrantPayloadV0Canonical,
+	encodeGrantPayload,
 	mergeUnprotectedIntoCoseSign1,
 	uuidToBytes
 } from '@forestrie/encoding';
 import {
 	forestrieGrantAuthorization,
 	interpretRegisterRedirect,
-	parseEntryIdFromReceiptLocation,
 	RECEIPT_LOCATION_RE
 } from '@forestrie/scrapi-client';
 import { signGrantPayload } from './sign-grant.ts';
@@ -100,7 +98,7 @@ export async function buildCreationGrant(
 ): Promise<{ logId: string; sign1: Uint8Array; grantBase64: string }> {
 	const logId = crypto.randomUUID();
 	const flags = dataLogCreateExtendFlags();
-	const payloadBytes = encodeGrantPayloadV0Canonical({
+	const payloadBytes = encodeGrantPayload({
 		logId: uuidToBytes(logId),
 		ownerLogId: uuidToBytes(authority.logId),
 		grant: requiresUserVerification ? withRequiresUserVerification(flags) : flags,
@@ -176,7 +174,7 @@ async function awaitReceipt(
 	statusUrl: string,
 	deadline: number,
 	startedAt: number
-): Promise<{ receipt: Uint8Array; entryIdHex: string }> {
+): Promise<Uint8Array> {
 	const doFetch = ctx.fetchImpl ?? fetch;
 	const pollDelay = () => (Date.now() - startedAt > BACKOFF_AFTER_MS ? POLL_SLOW_MS : POLL_FAST_MS);
 	const wait = async (ms: number) => sleep(Math.max(0, Math.min(ms, deadline - Date.now())));
@@ -184,7 +182,6 @@ async function awaitReceipt(
 	// 1. Sequencing: the status URL 303s to itself until sequenced, then 303s to
 	//    the permanent receipt URL.
 	let receiptUrl: string;
-	let entryIdHex: string;
 	for (;;) {
 		if (Date.now() > deadline) throw new IssuancePending();
 		const res = await doFetch(statusUrl, { redirect: 'manual' });
@@ -194,7 +191,6 @@ async function awaitReceipt(
 		const location = res.headers.get('location');
 		if (location && RECEIPT_LOCATION_RE.test(location)) {
 			receiptUrl = location;
-			entryIdHex = parseEntryIdFromReceiptLocation(location);
 			break;
 		}
 		const retryAfter = Number(res.headers.get('retry-after'));
@@ -206,24 +202,23 @@ async function awaitReceipt(
 	for (;;) {
 		if (Date.now() > deadline) throw new IssuancePending();
 		const res = await doFetch(receiptUrl, { redirect: 'manual' });
-		if (res.status === 200) return { receipt: new Uint8Array(await res.arrayBuffer()), entryIdHex };
+		if (res.status === 200) return new Uint8Array(await res.arrayBuffer());
 		if (res.status !== 404) throw new Error(`grant receipt: HTTP ${res.status}`);
 		await wait(pollDelay());
 	}
 }
 
-/** Splice the inclusion receipt into the Sign1 → completed transparent statement. */
-function complete(sign1: Uint8Array, receipt: Uint8Array, entryIdHex: string): string {
-	const idtimestamp = new Uint8Array(8);
-	const hexPrefix = entryIdHex.slice(0, 16);
-	for (let i = 0; i < 8; i++)
-		idtimestamp[i] = Number.parseInt(hexPrefix.slice(i * 2, i * 2 + 2), 16);
+/**
+ * Splice the inclusion receipt into the Sign1 → completed transparent statement.
+ *
+ * The receipt rides at 394 as an array of one (ADR-0072 D5). The grant's
+ * idtimestamp is not attached beside it any more (-65537 is retired): the
+ * receipt carries it in its ts-leaf-data (D1).
+ */
+function complete(sign1: Uint8Array, receipt: Uint8Array): string {
 	const completed = mergeUnprotectedIntoCoseSign1(
 		sign1,
-		new Map<number, Uint8Array>([
-			[HEADER_RECEIPT, receipt],
-			[HEADER_IDTIMESTAMP, idtimestamp]
-		])
+		new Map<number, unknown>([[HEADER_RECEIPTS, [receipt]]])
 	);
 	return bytesToForestrieGrantBase64(completed);
 }
@@ -275,8 +270,8 @@ export async function issueCreationGrant(
 		await ctx.store.putInFlight(kind, subject, inFlight);
 	}
 
-	const { receipt, entryIdHex } = await awaitReceipt(ctx, inFlight.statusUrl, deadline, startedAt);
-	const grantB64 = complete(b64ToBytes(inFlight.sign1B64), receipt, entryIdHex);
+	const receipt = await awaitReceipt(ctx, inFlight.statusUrl, deadline, startedAt);
+	const grantB64 = complete(b64ToBytes(inFlight.sign1B64), receipt);
 
 	await ctx.store.deleteInFlight(kind, subject);
 	return { logId: inFlight.logId, grantB64, maxHeight: inFlight.maxHeight ?? maxHeight };
