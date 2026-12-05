@@ -161,7 +161,17 @@ const hexOf = (bytes: Uint8Array): string => {
 	return out;
 };
 
-/** Hash the VIEW (see the note in {@link verifyUserEnvelope}). */
+/**
+ * Hash the VIEW (see the note in {@link verifyUserEnvelope}).
+ *
+ * workId is the hash of the RECEIVED bytes by design, not the id the lane
+ * commits to: that is the entry-digest, which excludes the unprotected
+ * header (ADR-0072 D2, D4; ADR-0077). The two coincide for every envelope
+ * thinker builds, whose unprotected header is empty; an entry from another
+ * client with a non-empty one has a workId that differs from, and a stable
+ * name for, those exact bytes. The browser mirrors this definition
+ * (apps/scribe-ui/src/lib/envelope.ts), so the two stay in step.
+ */
 async function workIdOf(envelope: Uint8Array): Promise<string> {
 	return hexOf(new Uint8Array(await crypto.subtle.digest('SHA-256', envelope as BufferSource)));
 }
