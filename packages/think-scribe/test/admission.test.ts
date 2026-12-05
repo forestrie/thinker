@@ -238,6 +238,23 @@ describe('V45: nothing in the unprotected header is read', () => {
 	});
 });
 
+describe('V45: an unprotected kcwt is never the endorsement (ADR-0077 signer_mismatch)', () => {
+	it('a session-signed entry whose unprotected kcwt names that session is refused', async () => {
+		const plain = (await buildUserEnvelopeEs256(CLAIMS, custody.sessionSigner).then(
+			cborDecode
+		)) as unknown[];
+		const spliced = cborEncode([
+			plain[0],
+			new Map([[COSE_LABEL_KCWT, cborDecode(custody.endorsement)]]),
+			plain[2],
+			plain[3]
+		] as never);
+		await expect(admitAttestedInputEs256(spliced, INPUT, opts())).rejects.toThrow(
+			/kid does not match the trusted root key/
+		);
+	});
+});
+
 describe('V45: the pre-flight refuses no unprotected label canopy admits', () => {
 	const unprotected = (label: number | string, value: number[]): Uint8Array =>
 		new Uint8Array([
