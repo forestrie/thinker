@@ -1,6 +1,22 @@
 {
-	"description": "Entries from the protocol vectors file vectors/fixtures/mmr-profile-01.json (statements section), copied verbatim: the cases that pin where an endorsement is read from (ADR-0071, ADR-0072 D4, ADR-0077, V45). Regenerate by copying the same names from a newer protocol checkout; do not edit by hand.",
+	"description": "Entries from the protocol vectors file vectors/fixtures/mmr-profile-01.json (statements section), copied verbatim (keys: endorsement_root and statement_signer only): the cases that pin where an endorsement is read from (ADR-0071, ADR-0072 D4, ADR-0077, V45). Regenerate by copying the same names from a newer protocol checkout; do not edit by hand.",
 	"source": "forestrie/protocol vectors/fixtures/mmr-profile-01.json at commit 8c4495e9dd07db8db184d20aa2bdf69218882381 (rules-v3.0.0 plus two commits)",
+	"keys": {
+		"endorsement_root": {
+			"label": "protocol vectors mmr-profile-01: passkey root",
+			"private_hex": "a00fe585b0b3ba2de99ddefcc603093d7aadc99e640606e52e4c93b539095647",
+			"public_x_hex": "bd42bde00983b0ea05bceb7d6b33070f5431bdfad20b5f45fceb4fe93f5e72c3",
+			"public_y_hex": "bdfdb5039ee852f5d80d2cd6fdd13fb88a917dd2883f527fed6e5881168a333a",
+			"kid_hex": "e6ab8c318fc428e44939053cf0906663"
+		},
+		"statement_signer": {
+			"label": "protocol vectors mmr-profile-01: statement signer",
+			"private_hex": "1b4ca1650900d2130366e96de2445dcb32741e098f59377998902194a446da5d",
+			"public_x_hex": "9d5babacaf77483a6d692dd17c9c46318e52df35aafc24da88ebed1dd36e4465",
+			"public_y_hex": "81cf809bb5e27e65bc25bb35ec2db1c945e082cdd152a74d9d875690ee308bfa",
+			"kid_hex": "2e84ff5d1dacc5b30127287b10d7733f"
+		}
+	},
 	"statements": [
 		{
 			"name": "accept/untagged",
