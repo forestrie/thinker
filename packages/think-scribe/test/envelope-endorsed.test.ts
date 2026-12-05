@@ -23,6 +23,7 @@ import {
 import {
 	buildUserEnvelopeEs256,
 	EnvelopeEndorsementInvalidError,
+	EnvelopeWebauthnEntryUnsupportedError,
 	envelopeEndorsement,
 	inputCommitment,
 	userEnvelopeAlg,
@@ -197,6 +198,27 @@ describe('the retired -65801 in the protected header (ADR-0077)', () => {
 			[]
 		);
 		expect(() => envelopeEndorsement(entry)).toThrow(/endorsement_invalid/);
+	});
+});
+
+describe('an entry whose own alg is -65800 (ADR-0077 D2, leaf-admission 5.5)', () => {
+	it('keeps the reason webauthn_entry_unsupported, not an undecodable-CBOR 400', () => {
+		const entry = entryWith(
+			[
+				[1, -65800],
+				[3, 'application/json'],
+				[4, new Uint8Array(32)]
+			],
+			[]
+		);
+		let err: unknown;
+		try {
+			userEnvelopeAlg(entry);
+		} catch (e) {
+			err = e;
+		}
+		expect(err).toBeInstanceOf(EnvelopeWebauthnEntryUnsupportedError);
+		expect((err as Error).message).toMatch(/^webauthn_entry_unsupported/);
 	});
 });
 

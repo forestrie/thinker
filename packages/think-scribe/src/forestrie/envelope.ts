@@ -154,6 +154,14 @@ export class EnvelopeError extends Error {}
  */
 export class EnvelopeEndorsementInvalidError extends EnvelopeError {}
 
+/**
+ * The entry's own protected `alg` is `-65800`, which canopy refuses as
+ * `webauthn_entry_unsupported` (ADR-0077 D2, leaf-admission 5.5). A plain
+ * 400 like any {@link EnvelopeError}; the subclass keeps canopy's reason
+ * instead of folding it into "not decodable CBOR".
+ */
+export class EnvelopeWebauthnEntryUnsupportedError extends EnvelopeError {}
+
 function sigStructure(protectedBytes: Uint8Array, payload: Uint8Array): Uint8Array {
 	return cborEncode(['Signature1', protectedBytes, new Uint8Array(0), payload]);
 }
@@ -223,6 +231,10 @@ function splitEnvelope(envelope: Uint8Array): {
 			// undecodable entry: keep the reason so /turn answers 403, not 400.
 			if (err.reason === 'endorsement_invalid')
 				throw new EnvelopeEndorsementInvalidError(`endorsement_invalid: ${err.message}`);
+			if (err.reason === 'webauthn_entry_unsupported')
+				throw new EnvelopeWebauthnEntryUnsupportedError(
+					`webauthn_entry_unsupported: ${err.message}`
+				);
 			throw new EnvelopeError(`envelope is not decodable CBOR: ${err.message}`);
 		}
 		throw err;
