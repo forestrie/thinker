@@ -111,19 +111,24 @@ describe('rejections', () => {
 	});
 
 	it('rejects a 3-element array', async () => {
-		await reject(cborEncode([new Uint8Array(1), new Map(), new Uint8Array(1)]), /4-array/);
+		await reject(cborEncode([new Uint8Array(1), new Map(), new Uint8Array(1)]), /array of four/);
 	});
 
 	it('rejects a non-bstr protected header', async () => {
 		await reject(
 			cborEncode(['nope', new Map(), new Uint8Array(1), new Uint8Array(65)]),
-			/byte strings/
+			/not a byte string/
 		);
 	});
 
 	it('rejects a 64-byte signature', async () => {
 		await reject(
-			cborEncode([new Uint8Array(1), new Map(), new Uint8Array(1), new Uint8Array(64)]),
+			cborEncode([
+				cborEncode(new Map<number, unknown>([[1, COSE_ALG_KS256]]) as never),
+				new Map(),
+				new Uint8Array(1),
+				new Uint8Array(64)
+			]),
 			/65 bytes/
 		);
 	});

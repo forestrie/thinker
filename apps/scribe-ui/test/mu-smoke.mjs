@@ -155,7 +155,7 @@ async function main() {
 		if (work.userLeaf?.state === 'receipted')
 			check(
 				'user-leaf KS256 chain walked',
-				result.checks.some((c) => c.name === 'user-leaf-inclusion' && c.ok)
+				result.checks.some((c) => c.name === 'user-leaf-receipt' && c.ok)
 			);
 	}
 	check('all receipted works verify in the UI path', verifiedAll);

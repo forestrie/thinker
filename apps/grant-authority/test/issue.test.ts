@@ -9,8 +9,9 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { decodeCoseSign1, decodeGrantPayload } from '@forestrie/encoding';
-import { hasRequiresUserVerification } from '@forestrie/grant-builder';
+import { decodeCoseSign1, decodeGrantPayload, intKeyedMap } from '@forestrie/encoding';
+import { decodeForestrieGrantCose, grantCommitmentHashFromGrant } from '@forestrie/receipt-verify';
+import { base64ToBytes, hasRequiresUserVerification } from '@forestrie/grant-builder';
 import {
 	IssuancePending,
 	PaymentRequired,
@@ -82,6 +83,44 @@ describe('happy path', () => {
 		expect((init?.headers as Record<string, string>)['Content-Type']).toBe('application/cbor');
 	});
 
+	it('completes the grant with its receipt at 394 and no -65537 (ADR-0072 D5)', async () => {
+		const fetchImpl = vi
+			.fn<typeof fetch>()
+			.mockResolvedValueOnce(registerAccepted())
+			.mockResolvedValueOnce(sequenced())
+			.mockResolvedValueOnce(receiptReady());
+
+		const issued = await issueCreationGrant(
+			await makeContext(fetchImpl),
+			AUTHORITY,
+			'agent',
+			'kid-1',
+			new Uint8Array(64).fill(3),
+			0
+		);
+
+		const completed = base64ToBytes(issued.grantB64);
+		const unprotected = intKeyedMap(decodeCoseSign1(completed)!.unprotected);
+		expect([...unprotected.keys()].map(Number).sort((a, b) => a - b)).toEqual([-65538, 394]);
+		expect(unprotected.has(-65537)).toBe(false);
+		const { receipts } = await decodeForestrieGrantCose(completed);
+		expect(receipts).toEqual([new Uint8Array([0xd2, 0x84, 0x40])]);
+	});
+
+	it('signs the payload the sequencer commits as the grant leaf (ADR-0072 D3)', async () => {
+		const ctx = await makeContext(vi.fn<typeof fetch>());
+		const built = await buildCreationGrant(
+			AUTHORITY,
+			new Uint8Array(64).fill(7),
+			16,
+			ctx.privateKey
+		);
+		const decoded = decodeCoseSign1(built.sign1)!;
+		const grantCbor = intKeyedMap(decoded.unprotected).get(-65538) as Uint8Array;
+		const leafEntryDigest = await grantCommitmentHashFromGrant(decodeGrantPayload(grantCbor));
+		expect([...decoded.payloadBstr]).toEqual([...leafEntryDigest]);
+	});
+
 	it('clears the in-flight record once the receipt is in hand', async () => {
 		const store = memoryIssuerStore();
 		const ctx = await makeContext(
@@ -128,8 +167,8 @@ describe('happy path', () => {
 });
 
 describe('the UV policy flag (plan-2608-13 4.4, Q3)', () => {
-	// Custodian profile: the payload is the SHA-256 of the grant v0 CBOR; the
-	// CBOR itself rides the unprotected header at -65538.
+	// Custodian profile: the payload is the inner hash of the grant's fields
+	// (ADR-0072 D3); the fields' CBOR rides the unprotected header at -65538.
 	const grantFlagsOf = (sign1: Uint8Array) => {
 		const decoded = decodeCoseSign1(sign1);
 		expect(decoded).not.toBeNull();

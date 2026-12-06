@@ -8,6 +8,12 @@
  * (and transitively chain-rpc), which the Scribe worker bundle never needs —
  * the DO only collects receipt bytes, it does not verify them.
  *
+ * -01 (protocol ADR-0072): a receipt is checked against the entry-digest of
+ * the entry itself, computed by `@forestrie/receipt-verify` under the strict
+ * envelope (D2). Nothing here hashes the entry or reads an idtimestamp of its
+ * own: the idtimestamp rides in the receipt's ts-leaf-data (D1), so an export
+ * no longer needs to carry an entry id for a receipt to verify.
+ *
  * Trust model (cut 1): "known log key" (FOR-297). The agent's data log is
  * owned by the agent key itself (provision.sh `grant`), so the receipt's
  * delegation certificate is verified under the agent's ES256 public key and
@@ -17,26 +23,17 @@
  * export you are auditing); the genesis-trust-root walk is a later rung.
  */
 import {
-	checkDelegationConstraints,
 	decodeForestrieGrantCose,
-	entryIdHexToIdtimestampBe8,
 	importEs256PublicKeyFromGrantDataXy64,
-	parseReceipt,
-	univocityLeafHash,
+	knownLogKeyFromBytes,
+	readStatementEnvelope,
+	readUnprotectedHeader,
 	verifyEndorsedLeaf,
 	verifyGrantReceiptOfflineWithKeys,
 	verifyReceiptOfflineWithKeys
 } from '@forestrie/receipt-verify';
+import { bytesToUuid } from '@forestrie/encoding';
 import { EndorsementAdmissionError, resolveEnvelopeSigner } from './admission.ts';
-import {
-	PAYLOAD_DELEGATED_KEY,
-	decodeDelegatedCoseKeyFromBytes,
-	parseDelegatedCoseKeyFromPayload,
-	parseDelegationCertificate,
-	verifyDelegationCertificateKs256
-} from '@forestrie/delegation-cose';
-import { calculateRoot, verifyInclusion, type Hasher } from '@forestrie/merklelog';
-import { verifyCoseSign1WithParsedKey } from '@forestrie/encoding';
 import { cborDecode, cborEncode, type CborMap } from './cbor.ts';
 import { outputCommitment, sha256Hex } from '../attestation.ts';
 import {
@@ -209,8 +206,8 @@ export async function verifyWorkReceipt(
 	 * shape) or, since Phase 4a, the 64-byte P-256 x‖y of the user's log
 	 * root (ES256 shape) — under passkey custody the PASSKEY. Length selects
 	 * the verification rung. Under passkey custody the envelope signer (the
-	 * endorsed session key) is resolved from the envelope's OWN -65801
-	 * endorsement (ADR-0065 §5), never from the export.
+	 * endorsed session key) is resolved from the envelope's OWN protected
+	 * kcwt endorsement (protocol ADR-0071), never from the export.
 	 */
 	userTrustRoot?: Uint8Array | null
 ): Promise<WorkVerifyResult> {
@@ -220,7 +217,7 @@ export async function verifyWorkReceipt(
 		return { ok: false, checks };
 	};
 
-	if (!work.statementB64 || !work.receiptB64 || !work.entryId)
+	if (!work.statementB64 || !work.receiptB64)
 		return fail(
 			'artifacts',
 			`work ${work.workId.slice(0, 12)}… is not receipted (state=${work.state})`
@@ -249,13 +246,12 @@ export async function verifyWorkReceipt(
 	try {
 		const result = await verifyReceiptOfflineWithKeys({
 			receiptCbor: decodeBase64(work.receiptB64),
-			payload: statement,
-			idtimestampBe8: entryIdHexToIdtimestampBe8(work.entryId),
+			statement,
 			trustKeys: [await importEs256PublicKeyFromGrantDataXy64(agentPublicKeyXY)]
 		});
 		receiptOk = result.ok;
 		receiptDetail = result.ok
-			? `entry ${work.entryId}`
+			? `entry at mmr index ${result.inclusion?.mmrIndex}`
 			: `${result.stage}: ${result.reason ?? 'failed'}`;
 	} catch (err) {
 		receiptDetail = String(err);
@@ -438,19 +434,18 @@ export async function verifyParentPolicyOffline(
 		checks
 	});
 
-	let bytes: Uint8Array;
-	let grant: ReturnType<typeof decodeForestrieGrantCose>['grant'];
-	let idtimestampBe8: Uint8Array;
+	let grant: Awaited<ReturnType<typeof decodeForestrieGrantCose>>['grant'];
+	let receipts: Uint8Array[];
 	try {
-		bytes = decodeGrantBase64(parentGrantB64);
-		({ grant, idtimestampBe8 } = decodeForestrieGrantCose(bytes));
+		// The -01 grant (ADR-0072 D3, D5): its fields at -65538 must hash to the
+		// signed payload, and its receipts ride at 394.
+		({ grant, receipts } = await decodeForestrieGrantCose(decodeGrantBase64(parentGrantB64)));
 	} catch (err) {
 		checks.push({ name: 'parent-grant', ok: false, detail: `undecodable: ${err}` });
 		return done(false);
 	}
 	const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-	const logIdHex = hex(grant.logId);
-	const authorityLogId = `${logIdHex.slice(0, 8)}-${logIdHex.slice(8, 12)}-${logIdHex.slice(12, 16)}-${logIdHex.slice(16, 20)}-${logIdHex.slice(20)}`;
+	const authorityLogId = bytesToUuid(grant.logId);
 	const bit = requiresChildPaymentFlags(grant.grant);
 	checks.push({
 		name: 'parent-policy',
@@ -460,23 +455,24 @@ export async function verifyParentPolicyOffline(
 			: `parent ${authorityLogId} has NO payment policy (flags ${hex(grant.grant)})`
 	});
 
-	// The completed grant carries its own inclusion receipt (unprotected 396).
-	const decoded = cborDecode(bytes);
-	const unprotected = Array.isArray(decoded) ? decoded[1] : undefined;
-	const receiptCbor = unprotected instanceof Map ? unprotected.get(396) : undefined;
-	if (!(receiptCbor instanceof Uint8Array)) {
+	// The completed grant carries its own inclusion receipt, one, at 394. The
+	// decoder drops elements that are not byte strings, so count the raw array.
+	const at394 = readUnprotectedHeader(readStatementEnvelope(decodeGrantBase64(parentGrantB64))).get(
+		394
+	);
+	const count = Array.isArray(at394) ? at394.length : 0;
+	if (count !== 1 || receipts.length !== 1) {
 		checks.push({
 			name: 'parent-receipt',
 			ok: false,
-			detail: 'grant carries no inclusion receipt (unprotected header 396)'
+			detail: `grant carries ${count} receipts at 394; a Forestrie grant carries exactly one`
 		});
 		return done(bit, authorityLogId);
 	}
 	try {
 		const result = await verifyGrantReceiptOfflineWithKeys({
-			receiptCbor,
+			receiptCbor: receipts[0]!,
 			grant,
-			idtimestampBe8,
 			trustKeys: [await importEs256PublicKeyFromGrantDataXy64(rootPublicKeyXY)]
 		});
 		checks.push({
@@ -492,61 +488,29 @@ export async function verifyParentPolicyOffline(
 	return done(bit, authorityLogId);
 }
 
-/** Browser/worker-safe SHA-256 Hasher for the merklelog proof math. */
-function subtleHasher(): Hasher {
-	let chunks: Uint8Array[] = [];
-	return {
-		reset() {
-			chunks = [];
-		},
-		update(data: Uint8Array) {
-			chunks.push(data);
-		},
-		async digest() {
-			let total = 0;
-			for (const c of chunks) total += c.length;
-			const buf = new Uint8Array(total);
-			let offset = 0;
-			for (const c of chunks) {
-				buf.set(c, offset);
-				offset += c.length;
-			}
-			chunks = [];
-			return new Uint8Array(await crypto.subtle.digest('SHA-256', buf as BufferSource));
-		}
-	};
-}
-
 /**
  * Offline verification of the USER's leaf (O4 separate mode, M5): the signed
  * envelope registered under `grant_user` on a log OWNED by the user's wallet
- * key. `@forestrie/receipt-verify`'s delegation resolution is ES256-only
- * ("KS256-rooted delegation is a server-only concern"), so this walks the
- * KS256 rung explicitly with the same published primitives:
+ * key or passkey. One receipt-verify call per shape, over the exact registered
+ * bytes; nothing is hashed or looked up here:
  *
- *  1. the receipt's label-1000 delegation certificate verifies under the
- *     USER's address (delegation-cose KS256 EOA recovery) — the wallet, and
- *     only the wallet, authorized the sealer for this log;
- *  2. the certificate's coverage/expiry window admits the leaf
- *     (checkDelegationConstraints — leaf time, never wall-clock);
- *  3. the receipt COSE Sign1 verifies under the DELEGATED sealer key;
- *  4. the leaf `H(idtimestamp ‖ H(envelope))` is included under the signed
- *     peak (merklelog inclusion).
+ *  - 20-byte wallet address (KS256): `verifyReceiptOfflineWithKeys` with the
+ *    address as a known log key. receipt-verify resolves the label-1000
+ *    delegation certificate under it (ecrecover), checks the certificate's
+ *    coverage and validity against the leaf, verifies the receipt under the
+ *    delegated sealer key, and checks inclusion of the entry's entry-digest
+ *    (ADR-0072 D2) at the idtimestamp the receipt carries (D1).
+ *  - 64-byte P-256 x‖y, no endorsement (Phase 4a, browser-held ES256 root):
+ *    the same call with the root as the ES256 trust key.
+ *  - 64-byte P-256 x‖y, with an endorsement (passkey custody): receipt-verify's
+ *    `verifyEndorsedLeaf`, the SINGLE offline path: root → endorsement (the
+ *    entry's protected `kcwt`, protocol ADR-0071) → session key → leaf →
+ *    window vs the receipted idtimestamp → inclusion of the exact bytes.
+ *    Nothing verifies a session-signed leaf under the root, and nothing reads
+ *    an endorsement from the export.
  *
- * Trust root = the user's wallet address, exactly as the agent leaf's root
- * is the agent key ("known log key" rung, FOR-297).
- *
- * Since Phase 4a the user log may instead be rooted in a browser-held ES256
- * key (64-byte x‖y trust root). That shape needs no special rung at all —
- * receipt-verify's standard ES256 delegation resolution applies, exactly as
- * for the agent leaf, with the envelope as the payload.
- *
- * Under passkey custody (ADR-0065) the envelope carries the passkey's
- * session-key endorsement at -65801, and the rung is receipt-verify's
- * `verifyEndorsedLeaf` — the SINGLE offline path: root → endorsement (inside
- * the leaf) → session key → leaf → window vs the receipted idtimestamp →
- * inclusion of the exact bytes. Nothing here verifies a session-signed leaf
- * under the root, and nothing reads an endorsement from the export.
+ * Trust root = the user's wallet address or root key, exactly as the agent
+ * leaf's root is the agent key ("known log key" rung, FOR-297).
  */
 export async function verifyUserLeafReceipt(
 	envelopeB64: string,
@@ -560,7 +524,7 @@ export async function verifyUserLeafReceipt(
 		return { ok: false, checks };
 	};
 
-	if (userLeaf.state !== 'receipted' || !userLeaf.receiptB64 || !userLeaf.entryId) {
+	if (userLeaf.state !== 'receipted' || !userLeaf.receiptB64) {
 		checks.push({
 			name: 'user-leaf',
 			ok: true,
@@ -574,11 +538,13 @@ export async function verifyUserLeafReceipt(
 			'no user trust root to anchor: need the 20-byte wallet address or the 64-byte root key'
 		);
 
-	// ES256-rooted log (Phase 4a): the standard offline path, same as the
-	// agent leaf — inclusion + checkpoint + delegation certificate under the
-	// root key, with the envelope bytes as the leaf payload.
+	const envelope = decodeBase64(envelopeB64);
+	const receiptCbor = decodeBase64(userLeaf.receiptB64);
+	// Not the export's entryId: the receipt supplies the idtimestamp (D1), so
+	// that id is no longer an input to any check and is not named as verified.
+	const entry = 'the user leaf';
+
 	if (userTrustRoot.length === 64) {
-		const envelope = decodeBase64(envelopeB64);
 		let endorsed: boolean;
 		try {
 			endorsed = envelopeEndorsement(envelope) !== null;
@@ -590,19 +556,14 @@ export async function verifyUserLeafReceipt(
 				// UV is not required here: an offline verifier has no grant flag
 				// in evidence (canopy enforced it at admission, ADR-0065 §4).
 				const result = await verifyEndorsedLeaf(
-					{
-						rootPublicKeyXY: userTrustRoot,
-						statementCbor: envelope,
-						receiptCbor: decodeBase64(userLeaf.receiptB64),
-						idtimestampBe8: entryIdHexToIdtimestampBe8(userLeaf.entryId)
-					},
+					{ rootPublicKeyXY: userTrustRoot, statementCbor: envelope, receiptCbor },
 					{ requireUserVerification: false }
 				);
 				checks.push({
 					name: 'user-leaf-endorsed',
 					ok: result.ok,
 					detail: result.ok
-						? `entry ${userLeaf.entryId} — passkey root endorses session key x ${[...result.sessionPublicKeyXY.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')}…, leaf at ${new Date(result.leafIdtimestampMs).toISOString()} inside [${new Date(result.notBefore).toISOString()}, ${new Date(result.notAfter).toISOString()}]`
+						? `${entry} — passkey root endorses session key x ${[...result.sessionPublicKeyXY.slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('')}…, leaf at ${new Date(result.leafIdtimestampMs).toISOString()} inside [${new Date(result.nbf * 1000).toISOString()}, ${new Date(result.exp * 1000).toISOString()})`
 						: `${result.stage}: ${result.reason}`
 				});
 			} catch (err) {
@@ -610,147 +571,23 @@ export async function verifyUserLeafReceipt(
 			}
 			return { ok: checks.every((c) => c.ok), checks };
 		}
-		try {
-			const result = await verifyReceiptOfflineWithKeys({
-				receiptCbor: decodeBase64(userLeaf.receiptB64),
-				payload: decodeBase64(envelopeB64),
-				idtimestampBe8: entryIdHexToIdtimestampBe8(userLeaf.entryId),
-				trustKeys: [await importEs256PublicKeyFromGrantDataXy64(userTrustRoot)]
-			});
-			checks.push({
-				name: 'user-leaf-receipt',
-				ok: result.ok,
-				detail: result.ok
-					? `entry ${userLeaf.entryId} under the user's root key`
-					: `${result.stage}: ${result.reason ?? 'failed'}`
-			});
-		} catch (err) {
-			checks.push({ name: 'user-leaf-receipt', ok: false, detail: String(err) });
-		}
-		return { ok: checks.every((c) => c.ok), checks };
 	}
 
-	const userAddress20 = userTrustRoot;
-	const receiptCbor = decodeBase64(userLeaf.receiptB64);
-	let parsed: ReturnType<typeof parseReceipt>;
 	try {
-		parsed = parseReceipt(receiptCbor);
+		const result = await verifyReceiptOfflineWithKeys({
+			receiptCbor,
+			statement: envelope,
+			trustKeys: [await knownLogKeyFromBytes(userTrustRoot)]
+		});
+		checks.push({
+			name: 'user-leaf-receipt',
+			ok: result.ok,
+			detail: result.ok
+				? `${entry} under the user's ${userTrustRoot.length === 20 ? 'wallet' : 'root key'}`
+				: `${result.stage}: ${result.reason ?? 'failed'}`
+		});
 	} catch (err) {
-		return fail('user-leaf-receipt', `receipt malformed: ${err}`);
+		checks.push({ name: 'user-leaf-receipt', ok: false, detail: String(err) });
 	}
-
-	// 1. KS256 delegation certificate under the user's wallet address.
-	const unprotectedHeader = parsed.coseSign1[1];
-	const headerMap =
-		unprotectedHeader instanceof Map
-			? unprotectedHeader
-			: new Map(Object.entries(unprotectedHeader ?? {}).map(([k, v]) => [Number(k), v]));
-	const certificate = headerMap.get(1000);
-	if (!(certificate instanceof Uint8Array))
-		return fail('user-leaf-delegation', 'receipt carries no delegation certificate (label 1000)');
-	// No initializer: every path out of the catch returns, so TS's control-flow
-	// analysis proves this is assigned before use, and there is no dead `false`
-	// for a reader to mistake for a default.
-	let certOk: boolean;
-	try {
-		certOk = await verifyDelegationCertificateKs256(certificate, userAddress20);
-	} catch (err) {
-		return fail('user-leaf-delegation', `certificate verification failed: ${err}`);
-	}
-	let addrHex = '';
-	for (const b of userAddress20) addrHex += b.toString(16).padStart(2, '0');
-	checks.push({
-		name: 'user-leaf-delegation',
-		ok: certOk,
-		detail: certOk
-			? `sealer authorized by wallet 0x${addrHex}`
-			: "delegation certificate does not verify under the user's wallet"
-	});
-	if (!certOk) return { ok: false, checks };
-
-	// Delegated sealer key from the certificate payload (label 5) — either an
-	// embedded-bytes COSE key or (as the lane emits) an inline COSE key map
-	// {1: kty, -1: crv, -2: x, -3: y}.
-	const certDecoded = cborDecode(certificate);
-	if (!Array.isArray(certDecoded) || !(certDecoded[2] instanceof Uint8Array))
-		return fail('user-leaf-delegation', 'certificate is not a COSE Sign1');
-	const certPayload = cborDecode(certDecoded[2]);
-	const delegatedKeyRaw =
-		certPayload instanceof Map ? certPayload.get(PAYLOAD_DELEGATED_KEY) : undefined;
-	let delegated: { x: Uint8Array; y: Uint8Array };
-	if (delegatedKeyRaw instanceof Uint8Array) {
-		delegated = parseDelegatedCoseKeyFromPayload(decodeDelegatedCoseKeyFromBytes(delegatedKeyRaw));
-	} else if (delegatedKeyRaw instanceof Map) {
-		const x = delegatedKeyRaw.get(-2);
-		const y = delegatedKeyRaw.get(-3);
-		if (
-			!(x instanceof Uint8Array) ||
-			!(y instanceof Uint8Array) ||
-			x.length !== 32 ||
-			y.length !== 32
-		)
-			return fail('user-leaf-delegation', 'delegated COSE key map lacks 32-byte x/y');
-		delegated = { x, y };
-	} else {
-		return fail('user-leaf-delegation', 'certificate carries no delegated key (label 5)');
-	}
-
-	// 2. Coverage/expiry window against the leaf (leaf time, not wall-clock).
-	const idtimestampBe8 = entryIdHexToIdtimestampBe8(userLeaf.entryId);
-	let idtimestamp = 0n;
-	for (const b of idtimestampBe8) idtimestamp = (idtimestamp << 8n) | BigInt(b);
-	const info = parseDelegationCertificate(certificate);
-	const leafMmrIndex = parsed.proof.mmrIndex ?? parsed.proof.leafIndex ?? 0n;
-	const window = checkDelegationConstraints(
-		{
-			mmrStart: info.mmrStart,
-			mmrEnd: info.mmrEnd,
-			issuedAt: info.issuedAt,
-			expiresAt: info.expiresAt
-		},
-		leafMmrIndex,
-		idtimestamp
-	);
-	checks.push({
-		name: 'user-leaf-window',
-		ok: window.ok,
-		detail: window.ok ? `leaf ${leafMmrIndex} within certificate window` : window.reason
-	});
-	if (!window.ok) return { ok: false, checks };
-
-	// 3+4. Receipt signature under the delegated key; inclusion under the peak.
-	const hasher = subtleHasher();
-	const envelope = decodeBase64(envelopeB64);
-	const inner = new Uint8Array(await crypto.subtle.digest('SHA-256', envelope as BufferSource));
-	const leafHash = await univocityLeafHash(idtimestampBe8, inner);
-	const leafIdx = parsed.proof.leafIndex ?? parsed.proof.mmrIndex ?? 0n;
-	const peak =
-		parsed.explicitPeak !== null
-			? parsed.explicitPeak
-			: await calculateRoot(hasher, leafHash, parsed.proof, leafIdx);
-	const sealerKey = { x: delegated.x, y: delegated.y, curve: 'P-256' as const };
-	let sigOk = await verifyCoseSign1WithParsedKey(receiptCbor, sealerKey, {
-		detachedPayload: peak
-	});
-	if (!sigOk && parsed.explicitPeak !== null)
-		sigOk = await verifyCoseSign1WithParsedKey(receiptCbor, sealerKey);
-	checks.push({
-		name: 'user-leaf-signature',
-		ok: sigOk,
-		detail: sigOk
-			? `entry ${userLeaf.entryId}`
-			: 'receipt signature does not verify under the delegated sealer key'
-	});
-	if (!sigOk) return { ok: false, checks };
-
-	const inclusionOk = await verifyInclusion(hasher, leafHash, parsed.proof, peak);
-	checks.push({
-		name: 'user-leaf-inclusion',
-		ok: inclusionOk,
-		detail: inclusionOk
-			? 'envelope leaf included under the sealed peak'
-			: 'inclusion proof failed — the user leaf is not under the signed peak'
-	});
-
 	return { ok: checks.every((c) => c.ok), checks };
 }

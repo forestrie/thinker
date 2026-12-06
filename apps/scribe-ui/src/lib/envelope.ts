@@ -30,10 +30,11 @@ export interface EnvelopeClaims {
  * the DO verifies it against the pinned root and derives
  * workId = SHA-256(envelope) either way.
  *
- * Under passkey custody (ADR-0065 §2) the passkey's session-key endorsement
- * is attached at unprotected -65801 BEFORE signing, so the leaf that
- * registers carries its own admission evidence; under 4a custody nothing is
- * attached.
+ * Under passkey custody (ADR-0065 §2, protocol ADR-0071) the passkey's
+ * session-key endorsement, a CWT, is attached at the PROTECTED header's `kcwt`
+ * BEFORE signing, so the leaf that registers carries its own admission
+ * evidence and the session key signs over it; under 4a custody nothing is
+ * attached. The unprotected header stays empty.
  */
 export function buildUserEnvelope(
 	claims: EnvelopeClaims,

@@ -224,7 +224,7 @@ async function main() {
 	check(
 		'work registered',
 		work?.state === 'registered',
-		work?.state === 'error' ? work.error : work?.contentHash?.slice(0, 16)
+		work?.state === 'error' ? work.error : work?.entryDigest?.slice(0, 16)
 	);
 	if (work?.state !== 'registered') return;
 

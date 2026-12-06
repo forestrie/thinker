@@ -52,7 +52,7 @@ import {
 	userEnvelopeAlg,
 	verifyAttestedInput
 } from './forestrie/envelope.ts';
-import { EndorsementAdmissionError, admitAttestedInputEs256 } from './forestrie/admission.ts';
+import { admitAttestedInputEs256, turnRefusalResponse } from './forestrie/admission.ts';
 import {
 	buildWorkStatementPayload,
 	newSaltHex,
@@ -68,6 +68,7 @@ import {
 } from './retention.ts';
 import { isPermittedClientFrame } from './ws-frames.ts';
 import { checkEndorsementWindow, verifySessionKeyEndorsement } from '@forestrie/receipt-verify';
+import { parseLogIdVar } from './forestrie/log-id.ts';
 import { ENDORSEMENT_NOT_BEFORE_SKEW_MS } from './forestrie/admission.ts';
 
 /**
@@ -310,7 +311,7 @@ interface WorkRecord {
 	leafId?: string;
 	requestId?: string;
 	/** Present from "registered". */
-	contentHash?: string;
+	entryDigest?: string;
 	statusUrl?: string;
 	/** Registered statement bytes (base64) — the verify artifact. */
 	statementB64?: string;
@@ -332,7 +333,7 @@ interface WorkRecord {
 	 */
 	userLeaf?: {
 		state: 'held' | 'registered' | 'sequenced' | 'receipted' | 'error';
-		contentHash?: string;
+		entryDigest?: string;
 		statusUrl?: string;
 		entryId?: string;
 		receiptUrl?: string;
@@ -708,7 +709,13 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 		const rootLogId = this.env.FORESTRIE_ROOT_LOG_ID;
 		if (!baseUrl || !rootLogId)
 			throw new ForestrieUnconfigured('FORESTRIE_BASE_URL / FORESTRIE_ROOT_LOG_ID not set');
-		return { baseUrl, rootLogId };
+		// ADR-0076: a UUID padded on the left; a 32-byte value with a non-zero
+		// high half is a configuration fault, named here rather than at the lane.
+		try {
+			return { baseUrl, rootLogId: parseLogIdVar('FORESTRIE_ROOT_LOG_ID', rootLogId) };
+		} catch (err) {
+			throw new ForestrieUnconfigured(err instanceof Error ? err.message : String(err));
+		}
 	}
 
 	/**
@@ -722,7 +729,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 		sub: string
 	): Promise<{
 		kid: string;
-		contentHash: string;
+		entryDigest: string;
 		statusUrl: string;
 		/** The registered COSE Sign1 — verification needs the exact bytes. */
 		statement: Uint8Array;
@@ -843,8 +850,8 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 		if (userEnvelopeAlg(envelope) === COSE_ALG_ES256) {
 			// ADR-0065 §4 pre-flight, mirroring canopy admission exactly: the
 			// signer is resolved from the envelope's OWN bytes against the
-			// pinned root — no -65801 ⇒ the root itself (4a); -65801 ⇒ the
-			// endorsement must verify under the root (UV per this deployment's
+			// pinned root — no protected kcwt ⇒ the root itself (4a); kcwt ⇒
+			// (ADR-0071) the endorsement must verify under the root (UV per this deployment's
 			// policy, which must match the grant flag), sit inside its window
 			// now, and the leaf verifies under the endorsed session key. The
 			// pinned session key is NOT consulted here: under passkey custody a
@@ -1116,7 +1123,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 					'application/json',
 					`urn:thinker:work:${record.workId}`
 				);
-				record.contentHash = accepted.contentHash;
+				record.entryDigest = accepted.entryDigest;
 				record.statusUrl = accepted.statusUrl;
 				let b64 = '';
 				for (const b of statement) b64 += String.fromCharCode(b);
@@ -1144,10 +1151,10 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 	 * Register the user's envelope as its own leaf under grant_user. The
 	 * bytes are forwarded EXACTLY as the browser posted them
 	 * (`record.envelopeB64`, stored verbatim at admission): under passkey
-	 * custody the envelope carries its own -65801 endorsement, and canopy
-	 * resolves the signer from those bytes (ADR-0065 §2/§4) — re-encoding or
-	 * stripping anything here would change the content hash and the
-	 * admission outcome.
+	 * custody the envelope carries its own endorsement in its protected
+	 * `kcwt`, and canopy resolves the signer from those bytes (ADR-0065 §2/§4,
+	 * protocol ADR-0071) — re-encoding or stripping anything here would change
+	 * the entry-digest and the admission outcome.
 	 */
 	async #registerUserLeaf(
 		record: WorkRecord,
@@ -1163,7 +1170,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 			);
 			return {
 				state: 'registered',
-				contentHash: accepted.contentHash,
+				entryDigest: accepted.entryDigest,
 				statusUrl: accepted.statusUrl
 			};
 		} catch (err) {
@@ -1644,11 +1651,8 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 				const admitted = await this.admitAttestedTurn(body.envelopeB64, body.input, principal);
 				return Response.json({ principal, ...admitted });
 			} catch (err) {
-				// An endorsement refusal is canopy's 403 vocabulary (ADR-0065 §4),
-				// surfaced before the turn is spent so the browser can re-endorse.
-				if (err instanceof EndorsementAdmissionError)
-					return Response.json({ error: err.message, reason: err.reason }, { status: 403 });
-				if (err instanceof EnvelopeError) return new Response(err.message, { status: 400 });
+				const refusal = turnRefusalResponse(err);
+				if (refusal) return refusal;
 				if (err instanceof CapExceeded)
 					// 429, not 402: a daily cap is not a top-up the wallet can pay off
 					// (chat.svelte.ts branches on 402 to offer the proof panel).
@@ -1707,7 +1711,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 					submittedAt: record.submittedAt,
 					envelopeB64: record.envelopeB64,
 					statementB64: record.statementB64,
-					contentHash: record.contentHash,
+					entryDigest: record.entryDigest,
 					entryId: record.entryId,
 					receiptB64: record.receiptB64,
 					receiptedAt: record.receiptedAt,
@@ -1731,7 +1735,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 					// principal address, which travels anyway). Under passkey
 					// custody (4.1) this names the PASSKEY. The session key +
 					// endorsement below are DISPLAY-ONLY since ADR-0065: every
-					// endorsed leaf carries its own endorsement at -65801, and
+					// endorsed leaf carries its own endorsement at protected `kcwt`, and
 					// offline verification (`verifyEndorsedLeaf`) reads it from the
 					// statement bytes — never from this export.
 					userRootPublicKeyXY: (await this.ctx.storage.get<string>(USER_ROOT_XY_KEY)) ?? null,
@@ -1849,14 +1853,14 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 					{ x: rootXY.slice(0, 32), y: rootXY.slice(32, 64), curve: 'P-256' },
 					{ requireUserVerification: this.env.USER_ROOT_REQUIRE_UV !== 'false' }
 				);
-				// v2 only (ADR-0065 §3): receipt-verify ≥1.0 rejects the window-less
-				// v1 artifact outright (`wrong_content_type`), so a pre-ADR-0065
-				// browser cannot pin a session key here.
+				// Version 3 only (protocol ADR-0071 §2): receipt-verify refuses
+				// version 2 and earlier outright, so a browser that still issues
+				// those cannot pin a session key here.
 				if (!result.ok)
 					return new Response(`session-key endorsement did not verify: ${result.reason}`, {
 						status: 400
 					});
-				// The window must contain now (canopy's notBefore skew) — an
+				// The window must contain now (canopy's nbf skew) — an
 				// endorsement that would already be refused at admission must not
 				// be pinned as the instance's custody record.
 				const window = checkEndorsementWindow(result, Date.now(), {
@@ -1875,7 +1879,7 @@ export class Scribe<Env extends ScribeEnv = ScribeEnv> extends Think<Env> {
 				// pinned root re-pins the session key (rotation = one gesture,
 				// ADR-0064 §3) or refreshes the window (ADR-0065 §3). Since
 				// ADR-0065 the stored copy is for `/receipts` display only —
-				// admission resolves the signer from each leaf's own -65801 entry.
+				// admission resolves the signer from each leaf's own protected `kcwt`.
 				await this.ctx.storage.put(USER_SESSION_XY_KEY, sessionHex);
 				await this.ctx.storage.put(USER_ROOT_ENDORSEMENT_KEY, endorsementB64);
 			}

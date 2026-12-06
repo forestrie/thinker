@@ -122,6 +122,34 @@ describe('alg peek', () => {
 	});
 });
 
+describe('a protected header canopy admits but the subset decoder cannot read', () => {
+	// ADR-0074 D1, leaf-admission 5.5: a text label in the protected header is
+	// admitted, so the pre-flight must read alg and kid past it, not 500.
+	async function withTextLabel(): Promise<Uint8Array> {
+		const decoded = cborDecode(await buildUserEnvelopeEs256(CLAIMS, root.signer)) as Uint8Array[];
+		const base = decoded[0]!;
+		const protectedBytes = new Uint8Array([
+			0xa0 | ((base[0]! & 0x1f) + 1),
+			...base.slice(1),
+			0x61,
+			0x78, // "x"
+			0x01
+		]);
+		const payload = decoded[2]!;
+		const signature = await root.signer.sign(
+			cborEncode(['Signature1', protectedBytes, new Uint8Array(0), payload])
+		);
+		return cborEncode([protectedBytes, new Map(), payload, signature]);
+	}
+
+	it('is peeked and verified, not refused', async () => {
+		const envelope = await withTextLabel();
+		expect(userEnvelopeAlg(envelope)).toBe(COSE_ALG_ES256);
+		const verified = await verifyUserEnvelopeEs256(envelope, root.xy);
+		expect(verified.kidHex).toBe(hex(root.xy.slice(0, 32)));
+	});
+});
+
 describe('rejections', () => {
 	it('REJECTS verification under a different root key', async () => {
 		const envelope = await buildUserEnvelopeEs256(CLAIMS, root.signer);

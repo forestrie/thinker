@@ -17,6 +17,8 @@ DEV_AUTH=1
 # Forestrie write path (M2) — values from `scripts/provision.sh config`:
 # forestrieBaseUrl, R, and the agent grant from .provision/agent-grant.b64.
 FORESTRIE_BASE_URL=https://<lane-scrapi-origin>
+# A UUID (the log id is 16 bytes padded on the left, ADR-0076). A 32-byte hex
+# value is refused unless its high 16 bytes are zero.
 FORESTRIE_ROOT_LOG_ID=<forest-root-log-id>
 GRANT_AGENT=<base64 completed grant transparent statement>
 # Sealing delegation for the agent-owned data log (T9):

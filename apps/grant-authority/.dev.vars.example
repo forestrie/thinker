@@ -23,6 +23,8 @@ COORDINATOR_APP_TOKEN='…'
 FORESTRIE_BASE_URL='https://api-a.forest-2.forestrie.dev'
 DELEGATION_COORDINATOR_URL='https://coordinator-a.forest-2.forestrie.dev'
 KNOWN_SEALER_KEY='…'
+# The three log ids are UUIDs (16 bytes padded on the left, ADR-0076). A 32-byte
+# hex value is refused unless its high 16 bytes are zero.
 ROOT_LOG_ID='…'
 AGENT_AUTH_LOG_ID='…'   # bit-free parent  → agent grants (never payment-gated)
 USER_AUTH_LOG_ID='…'    # GF_CHILD_PAYMENT_REQUIRED → user grants (x402, W4b)

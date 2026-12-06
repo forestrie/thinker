@@ -45,18 +45,19 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } fr
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { delegateSealing } from '../packages/think-scribe/src/forestrie/delegate.ts';
+import { parseLogIdVar } from '../packages/think-scribe/src/forestrie/log-id.ts';
 import {
 	bytesToForestrieGrantBase64,
 	dataLogCreateExtendFlags,
+	HEADER_RECEIPTS,
 	signGrantPayloadWithEs256Pem
 } from '@forestrie/grant-builder';
 import {
 	encodeCborDeterministic,
-	encodeGrantPayloadV0Canonical,
+	encodeGrantPayload,
 	mergeUnprotectedIntoCoseSign1,
 	uuidToBytes
 } from '@forestrie/encoding';
-import { HEADER_IDTIMESTAMP, HEADER_RECEIPT } from '@forestrie/grant-builder';
 import {
 	forestrieGrantAuthorization,
 	interpretRegisterRedirect,
@@ -99,13 +100,21 @@ const ids = Object.fromEntries(
 		.filter((l) => l.startsWith('export '))
 		.map((l) => l.slice(7).split('=', 2))
 );
-const AGENT_AUTH_LOG_ID = ids.AGENT_AUTH_LOG_ID;
-const USER_AUTH_LOG_ID = ids.USER_AUTH_LOG_ID;
-const ROOT_LOG_ID = ids.ROOT_LOG_ID;
-if (!AGENT_AUTH_LOG_ID || !USER_AUTH_LOG_ID || !ROOT_LOG_ID) {
+if (!ids.AGENT_AUTH_LOG_ID || !ids.USER_AUTH_LOG_ID || !ids.ROOT_LOG_ID) {
 	console.error(
 		'grant-authority: run provision.sh up first (.provision/ids.env needs the W4b.1 two-log shape: AGENT_AUTH_LOG_ID + USER_AUTH_LOG_ID)'
 	);
+	process.exit(2);
+}
+// ADR-0076: log ids are UUIDs padded on the left; a 32-byte value with a
+// non-zero high half is refused here, not by the lane.
+let AGENT_AUTH_LOG_ID, USER_AUTH_LOG_ID, ROOT_LOG_ID;
+try {
+	AGENT_AUTH_LOG_ID = parseLogIdVar('AGENT_AUTH_LOG_ID', ids.AGENT_AUTH_LOG_ID);
+	USER_AUTH_LOG_ID = parseLogIdVar('USER_AUTH_LOG_ID', ids.USER_AUTH_LOG_ID);
+	ROOT_LOG_ID = parseLogIdVar('ROOT_LOG_ID', ids.ROOT_LOG_ID);
+} catch (err) {
+	console.error(`grant-authority: ${err.message}`);
 	process.exit(2);
 }
 const authorityPem = readFileSync(join(P, 'authority.es256.pem'), 'utf8');
@@ -199,7 +208,7 @@ function buildCreationGrant(authority, grantData, maxHeight = 0) {
 		minGrowth: 0,
 		grantData
 	};
-	const payloadBytes = encodeGrantPayloadV0Canonical(grant);
+	const payloadBytes = encodeGrantPayload(grant);
 	const sign1 = signGrantPayloadWithEs256Pem(payloadBytes, authorityPem);
 	return { logId, sign1, grantBase64: bytesToForestrieGrantBase64(sign1) };
 }
@@ -298,10 +307,9 @@ async function submitCreationGrant(authority, built, { xPayment } = {}) {
 
 	const completed = mergeUnprotectedIntoCoseSign1(
 		sign1,
-		new Map([
-			[HEADER_RECEIPT, receipt],
-			[HEADER_IDTIMESTAMP, Uint8Array.from(Buffer.from(entryIdHex.slice(0, 16), 'hex'))]
-		])
+		// The receipt rides at 394 as an array (ADR-0072 D5); the idtimestamp is
+		// in its ts-leaf-data (D1), so -65537 is not written.
+		new Map([[HEADER_RECEIPTS, [receipt]]])
 	);
 	return { logId, entryIdHex, grantB64: bytesToForestrieGrantBase64(completed) };
 }

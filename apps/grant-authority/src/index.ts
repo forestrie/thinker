@@ -42,6 +42,7 @@ import {
 } from './issue.ts';
 import { renewAllLeases, renewLeaseIfNeeded, type LeaseContext } from './leases.ts';
 import { authorityKeyProvider, importAuthorityKey, type AuthorityKeyPair } from './sign-grant.ts';
+import { resolveLogIds } from './log-ids.ts';
 import { kvIssuerStore } from './state.ts';
 
 export interface AuthorityEnv {
@@ -94,15 +95,19 @@ function config(env: AuthorityEnv) {
 	if (missing.length)
 		throw new Error(`grant-authority is not configured: missing ${missing.join(', ')}`);
 
+	// ADR-0076: UUIDs padded on the left; a 32-byte value with a non-zero high
+	// half stops here, not at the lane.
+	const { rootLogId, agentAuthLogId, userAuthLogId } = resolveLogIds(env);
 	const agentAuthority: IssuanceAuthority = {
-		logId: env.AGENT_AUTH_LOG_ID,
+		logId: agentAuthLogId,
 		grantB64: env.AGENT_AUTH_GRANT_B64
 	};
 	const userAuthority: IssuanceAuthority = {
-		logId: env.USER_AUTH_LOG_ID,
+		logId: userAuthLogId,
 		grantB64: env.USER_AUTH_GRANT_B64
 	};
 	return {
+		rootLogId,
 		agentAuthority,
 		userAuthority,
 		batchTurns: Number(env.USER_GRANT_BATCH_TURNS ?? '16')
@@ -110,12 +115,13 @@ function config(env: AuthorityEnv) {
 }
 
 async function contexts(env: AuthorityEnv): Promise<{ issue: IssueContext; lease: LeaseContext }> {
+	const { rootLogId } = config(env);
 	const keys = await authorityKeys(env);
 	const store = kvIssuerStore(env.AUTHORITY);
 	return {
 		issue: {
 			baseUrl: env.FORESTRIE_BASE_URL,
-			rootLogId: env.ROOT_LOG_ID,
+			rootLogId,
 			privateKey: keys.privateKey,
 			store
 		},

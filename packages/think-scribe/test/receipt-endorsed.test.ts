@@ -1,14 +1,18 @@
 /**
- * The offline rung under passkey custody after ADR-0065 (plan-2608-14 3.3):
- * the verifier resolves the leaf signer from the STATEMENT BYTES — the
- * endorsement rides inside the leaf at -65801 — never from a `/receipts`
- * export. The export-fed `resolveEndorsedSessionKey` is gone.
+ * The offline rung under passkey custody (plan-2608-14 3.3, protocol
+ * ADR-0071): the verifier resolves the leaf signer from the STATEMENT BYTES —
+ * the endorsement rides inside the leaf at protected `kcwt` — never from a
+ * `/receipts` export. The export-fed `resolveEndorsedSessionKey` is gone.
  *
  * A real sealed receipt needs a lane, so the receipt stage necessarily fails
- * on a stub here; these pin the stages BEFORE it (endorsement → leaf →
- * window) and the pure input-binding chain, asserting on the check list.
+ * on a stub here. The stub is a structurally valid -01 receipt of inclusion
+ * whose ts-leaf-data carries the idtimestamp (ADR-0072 D1), because the window
+ * is checked against THAT, not against anything the export says; these pin the
+ * stages BEFORE the signature (endorsement → leaf → window) and the pure
+ * input-binding chain, asserting on the check list.
  */
 import { beforeAll, describe, expect, it } from 'vitest';
+import { encodeInclusionReceipt, encodeTsLeafData } from '@forestrie/receipt-verify';
 import * as receipt from '../src/forestrie/receipt.ts';
 import {
 	verifyUserLeafReceipt,
@@ -42,14 +46,29 @@ const b64 = (bytes: Uint8Array) => {
 	for (const b of bytes) bin += String.fromCharCode(b);
 	return btoa(bin);
 };
-const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
-/** SCRAPI entryId (32 hex) whose idtimestamp time component is `unixMs`. */
-function entryIdForUnixMs(unixMs: number): string {
-	const id = (BigInt(unixMs) - ((1n << 40n) - 1n)) << 24n;
-	const be8 = new Uint8Array(8);
-	new DataView(be8.buffer).setBigUint64(0, id, false);
-	return hex(be8) + '00'.repeat(8);
+/** The snowflake idtimestamp whose time component is `unixMs`. */
+function idtimestampForUnixMs(unixMs: number): bigint {
+	return (BigInt(unixMs) - ((1n << 40n) - 1n)) << 24n;
+}
+
+/**
+ * A structurally valid, UNSIGNED receipt of inclusion for a leaf sequenced at
+ * `unixMs`: ts-leaf-data carries the idtimestamp, the proof is a lone leaf.
+ * Every stage that reads the receipt's own content runs; the signature and
+ * inclusion stages necessarily refuse it.
+ */
+function stubReceiptB64(unixMs: number): string {
+	return b64(
+		encodeInclusionReceipt({
+			protectedHeader: new Uint8Array([0xa1, 0x01, 0x26]),
+			extras: new Map(),
+			proofs: [
+				{ mmrIndex: 0n, path: [], tsLeafData: encodeTsLeafData(idtimestampForUnixMs(unixMs)) }
+			],
+			signature: new Uint8Array(64)
+		})
+	);
 }
 
 async function agentKeys(): Promise<{ keys: KeyProvider; publicKeyXY: Uint8Array }> {
@@ -113,14 +132,14 @@ beforeAll(async () => {
 		envelopeB64: b64(envelope),
 		input: INPUT,
 		statementB64: b64(statement),
-		entryId: entryIdForUnixMs(INSIDE_MS),
-		receiptB64: b64(new Uint8Array([0xa0])),
+		entryId: 'a'.repeat(32),
+		receiptB64: stubReceiptB64(INSIDE_MS),
 		leafId: 'leaf-1',
 		currentOutputText: OUTPUT,
 		userLeaf: {
 			state: 'receipted',
-			entryId: entryIdForUnixMs(INSIDE_MS),
-			receiptB64: b64(new Uint8Array([0xa0]))
+			entryId: 'a'.repeat(32),
+			receiptB64: stubReceiptB64(INSIDE_MS)
 		}
 	};
 });
@@ -163,7 +182,7 @@ describe('input binding under passkey custody — from the statement bytes', () 
 });
 
 describe('user-leaf rung — verifyEndorsedLeaf over the exact registered bytes', () => {
-	it('passes endorsement → leaf → window and fails only at the (stub) receipt stage', async () => {
+	it('passes endorsement → leaf → window and fails only at the (unsigned stub) receipt stage', async () => {
 		const result = await verifyUserLeafReceipt(work.envelopeB64!, work.userLeaf!, custody.rootXy);
 		const leaf = check(result, 'user-leaf-endorsed');
 		expect(leaf?.ok).toBe(false);
@@ -171,7 +190,9 @@ describe('user-leaf rung — verifyEndorsedLeaf over the exact registered bytes'
 	});
 
 	it('fails at the window stage when the receipted idtimestamp is outside the endorsement window', async () => {
-		const late = { ...work.userLeaf!, entryId: entryIdForUnixMs(WINDOW.notAfter + 60_000) };
+		// The window is read from the receipt's ts-leaf-data (D1), so it is the
+		// receipt that moves, not the export's entry id.
+		const late = { ...work.userLeaf!, receiptB64: stubReceiptB64(WINDOW.exp * 1000 + 60_000) };
 		const result = await verifyUserLeafReceipt(work.envelopeB64!, late, custody.rootXy);
 		expect(check(result, 'user-leaf-endorsed')?.detail).toMatch(/^window: endorsement_expired/);
 	});

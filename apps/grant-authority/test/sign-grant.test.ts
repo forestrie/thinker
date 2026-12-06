@@ -18,23 +18,23 @@
  */
 import { describe, expect, it } from 'vitest';
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
-import { signGrantPayloadWithEs256Pem } from '@forestrie/grant-builder';
-import { coseUnprotectedToMap, decodeCoseSign1 } from '@forestrie/encoding';
+import { dataLogCreateExtendFlags, signGrantPayloadWithEs256Pem } from '@forestrie/grant-builder';
+import {
+	decodeCoseSign1,
+	encodeCborDeterministic,
+	encodeGrantPayload,
+	intKeyedMap,
+	uuidToBytes
+} from '@forestrie/encoding';
+import {
+	decodeForestrieGrantCose,
+	grantCommitmentHashFromGrant,
+	grantFieldsInnerHash
+} from '@forestrie/receipt-verify';
 import { grantSigStructure, importAuthorityKey, signGrantPayload } from '../src/sign-grant.ts';
 
-/**
- * Offsets of the two unprotected-map key encodings within a signed Sign1 —
- * a small local helper, not a CBOR decode, so a canonical-order regression
- * shows up as a plain integer comparison (FOR-568).
- */
-const CBOR_KEY_IDTIMESTAMP_HEX = '3a00010000'; // -65537
-const CBOR_KEY_FORESTRIE_GRANT_V0_HEX = '3a00010001'; // -65538
-
-function keyOffset(signedHex: string, keyHex: string): number {
-	const offset = signedHex.indexOf(keyHex);
-	expect(offset).toBeGreaterThan(-1);
-	return offset;
-}
+/** `-65537`, the retired idtimestamp label (ADR-0072 D5), as CBOR key bytes. */
+const CBOR_KEY_IDTIMESTAMP_HEX = '3a00010000';
 
 /** A P-256 keypair as both a PKCS#8 PEM (Node path) and a JWK (Worker path). */
 function keyMaterial() {
@@ -44,19 +44,17 @@ function keyMaterial() {
 	return { pem, jwk: JSON.stringify(jwk) };
 }
 
-/** A stand-in for canonical grant v0 CBOR — the signer treats it as opaque. */
-const GRANT_PAYLOAD = new Uint8Array([
-	0xa3,
-	0x01,
-	0x50,
-	...new Uint8Array(16).fill(0xab),
-	0x02,
-	0x18,
-	0x2a,
-	0x03,
-	0x41,
-	0x07
-]);
+const GRANT = {
+	logId: uuidToBytes('0d1f2e3c-4b5a-6978-8796-a5b4c3d2e1f0'),
+	ownerLogId: uuidToBytes('f72af27c-8a0a-4ff6-ae99-b48862c8954d'),
+	grant: dataLogCreateExtendFlags(),
+	maxHeight: 16,
+	minGrowth: 0,
+	grantData: new Uint8Array(64).fill(5)
+};
+
+/** The grant's payload form (keys 1 to 6), what -65538 carries. */
+const GRANT_PAYLOAD = encodeGrantPayload(GRANT);
 
 /**
  * The signature is the trailing bstr: 64 bytes plus its 2-byte CBOR header
@@ -67,7 +65,7 @@ const SIGNATURE_FIELD_BYTES = 66;
 const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
 describe('wire framing matches @forestrie/grant-builder', () => {
-	it('agrees on framing content outside the signature (order aside)', async () => {
+	it('agrees on every byte of framing outside the signature', async () => {
 		const { pem, jwk } = keyMaterial();
 		const { privateKey } = await importAuthorityKey(jwk);
 
@@ -75,58 +73,29 @@ describe('wire framing matches @forestrie/grant-builder', () => {
 		const fromWorker = await signGrantPayload(GRANT_PAYLOAD, privateKey);
 
 		expect(fromWorker.length).toBe(fromNode.length);
-
-		const nodeDecoded = decodeCoseSign1(fromNode);
-		const workerDecoded = decodeCoseSign1(fromWorker);
-		expect(nodeDecoded).not.toBeNull();
-		expect(workerDecoded).not.toBeNull();
-
-		expect(hex(workerDecoded!.protectedBstr)).toBe(hex(nodeDecoded!.protectedBstr));
-		expect(hex(workerDecoded!.payloadBstr)).toBe(hex(nodeDecoded!.payloadBstr));
-
-		// Same two unprotected entries on both sides — this implementation emits
-		// them in canonical order (see the "canonical key order" test below);
-		// @forestrie/grant-builder 0.4.0 (the vendored Node reference) still
-		// emits the pre-fix (non-canonical) order until canopy#255 publishes
-		// 0.5.0 (see the module doc in ../src/sign-grant.ts), so order itself
-		// is deliberately not compared here.
-		const nodeMap = coseUnprotectedToMap(nodeDecoded!.unprotected);
-		const workerMap = coseUnprotectedToMap(workerDecoded!.unprotected);
-		expect(hex(workerMap.get(-65538) as Uint8Array)).toBe(hex(nodeMap.get(-65538) as Uint8Array));
-		expect(hex(workerMap.get(-65537) as Uint8Array)).toBe(hex(nodeMap.get(-65537) as Uint8Array));
-	});
-
-	it('emits the unprotected map in canonical (bytewise, RFC 8949 §4.2.1) key order — FOR-568', async () => {
-		const { jwk } = keyMaterial();
-		const { privateKey } = await importAuthorityKey(jwk);
-		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
-		const signedHex = hex(signed);
-
-		// -65537 (idtimestamp) sorts before -65538 (grant v0 CBOR); canopy's
-		// decoder (@forestrie/encoding 0.8.0, canopy#255) rejects the reverse.
-		expect(keyOffset(signedHex, CBOR_KEY_IDTIMESTAMP_HEX)).toBeLessThan(
-			keyOffset(signedHex, CBOR_KEY_FORESTRIE_GRANT_V0_HEX)
+		expect(hex(fromWorker.subarray(0, -SIGNATURE_FIELD_BYTES))).toBe(
+			hex(fromNode.subarray(0, -SIGNATURE_FIELD_BYTES))
 		);
 	});
 
-	it('emits the ES256 protected header and both unprotected keys', async () => {
+	it('emits the ES256 protected header and the grant fields at -65538, nothing else', async () => {
 		const { jwk } = keyMaterial();
 		const { privateKey } = await importAuthorityKey(jwk);
 		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
 
-		// 0x84 array(4), 0x43 bstr(3), then {1: -7}; 0xa2 opens the unprotected map(2)
+		// 0x84 array(4), 0x43 bstr(3), then {1: -7}; 0xa1 opens the unprotected map(1)
 		expect(hex(signed.subarray(0, 5))).toBe('8443a10126');
-		expect(signed[5]).toBe(0xa2);
-		// -65538 (grant v0 CBOR) and -65537 (idtimestamp) both present
-		expect(hex(signed)).toContain('3a00010001');
-		expect(hex(signed)).toContain('3a00010000');
+		expect(signed[5]).toBe(0xa1);
+		const unprotected = intKeyedMap(decodeCoseSign1(signed)!.unprotected);
+		expect([...unprotected.keys()]).toEqual([-65538]);
+		expect(hex(unprotected.get(-65538) as Uint8Array)).toBe(hex(GRANT_PAYLOAD));
 	});
 
-	it('carries the grant payload verbatim in the unprotected header', async () => {
+	it('does not write -65537: the idtimestamp rides in the receipt (ADR-0072 D5)', async () => {
 		const { jwk } = keyMaterial();
 		const { privateKey } = await importAuthorityKey(jwk);
 		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
-		expect(hex(signed)).toContain(hex(GRANT_PAYLOAD));
+		expect(hex(signed)).not.toContain(CBOR_KEY_IDTIMESTAMP_HEX);
 	});
 
 	it('emits a raw 64-byte r‖s signature, not DER', async () => {
@@ -139,6 +108,56 @@ describe('wire framing matches @forestrie/grant-builder', () => {
 	});
 });
 
+describe("the signed payload is the grant's inner hash (ADR-0072 D3)", () => {
+	it("is the grant's entry-digest, so it matches the leaf the sequencer commits", async () => {
+		const { jwk } = keyMaterial();
+		const { privateKey } = await importAuthorityKey(jwk);
+		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
+
+		const payload = decodeCoseSign1(signed)!.payloadBstr;
+		const leafEntryDigest = await grantCommitmentHashFromGrant(GRANT);
+		expect(hex(payload)).toBe(hex(leafEntryDigest));
+	});
+
+	it('is what the verifier recomputes from -65538, so the grant decodes without grant_payload_mismatch', async () => {
+		const { jwk } = keyMaterial();
+		const { privateKey } = await importAuthorityKey(jwk);
+		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
+
+		const decoded = decodeCoseSign1(signed)!;
+		const container = intKeyedMap(decoded.unprotected).get(-65538);
+		expect(hex(decoded.payloadBstr)).toBe(hex(await grantFieldsInnerHash(container)));
+		const { grant, receipts } = await decodeForestrieGrantCose(signed);
+		expect(hex(grant.logId)).toBe(hex(GRANT.logId));
+		expect(receipts).toEqual([]);
+	});
+
+	it('is NOT the SHA-256 of the grant CBOR the -00 authority signed', async () => {
+		const { jwk } = keyMaterial();
+		const { privateKey } = await importAuthorityKey(jwk);
+		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
+		const sha256OfCbor = new Uint8Array(await crypto.subtle.digest('SHA-256', GRANT_PAYLOAD));
+		expect(hex(decodeCoseSign1(signed)!.payloadBstr)).not.toBe(hex(sha256OfCbor));
+	});
+
+	it('refuses a log id whose high 16 bytes are not zero (ADR-0076)', async () => {
+		const { jwk } = keyMaterial();
+		const { privateKey } = await importAuthorityKey(jwk);
+		const highLogId = new Uint8Array(32).fill(1);
+		const payload = encodeCborDeterministic(
+			new Map<number, unknown>([
+				[1, highLogId],
+				[2, new Uint8Array(32)],
+				[3, GRANT.grant],
+				[4, 0],
+				[5, 0],
+				[6, GRANT.grantData]
+			])
+		);
+		await expect(signGrantPayload(payload, privateKey)).rejects.toThrow(/grant_payload_mismatch/);
+	});
+});
+
 describe('signatures verify across implementations', () => {
 	it('WebCrypto verifies a signature the Node implementation produced', async () => {
 		const { pem, jwk } = keyMaterial();
@@ -146,7 +165,7 @@ describe('signatures verify across implementations', () => {
 
 		const fromNode = signGrantPayloadWithEs256Pem(GRANT_PAYLOAD, pem);
 		const signature = fromNode.subarray(-64);
-		const sigStructure = await grantSigStructure(GRANT_PAYLOAD);
+		const sigStructure = grantSigStructure(GRANT_PAYLOAD);
 
 		await expect(
 			crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, publicKey, signature, sigStructure)
@@ -158,7 +177,7 @@ describe('signatures verify across implementations', () => {
 		const { privateKey, publicKey } = await importAuthorityKey(jwk);
 
 		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
-		const sigStructure = await grantSigStructure(GRANT_PAYLOAD);
+		const sigStructure = grantSigStructure(GRANT_PAYLOAD);
 
 		await expect(
 			crypto.subtle.verify(
@@ -175,7 +194,7 @@ describe('signatures verify across implementations', () => {
 		const { privateKey, publicKey } = await importAuthorityKey(jwk);
 
 		const signed = await signGrantPayload(GRANT_PAYLOAD, privateKey);
-		const otherStructure = await grantSigStructure(new Uint8Array([0x01, 0x02]));
+		const otherStructure = grantSigStructure(encodeGrantPayload({ ...GRANT, maxHeight: 99 }));
 
 		await expect(
 			crypto.subtle.verify(
@@ -192,7 +211,7 @@ describe('signatures verify across implementations', () => {
 		const b = await importAuthorityKey(keyMaterial().jwk);
 
 		const signed = await signGrantPayload(GRANT_PAYLOAD, a.privateKey);
-		const sigStructure = await grantSigStructure(GRANT_PAYLOAD);
+		const sigStructure = grantSigStructure(GRANT_PAYLOAD);
 
 		await expect(
 			crypto.subtle.verify(

@@ -4,6 +4,7 @@
  * the Location/Retry-After handling, the 404-means-unsealed rule) is asserted
  * against a stub.
  */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
 	ScrapiError,
@@ -15,7 +16,20 @@ import {
 const BASE = 'https://api-a.example.test';
 const ROOT = '3d7188d0-94a0-5560-965c-eaf2d1d683f0';
 const ENTRY = 'a'.repeat(32);
-const STATEMENT = new Uint8Array([0xd2, 0x84, 0x41, 0xa0]);
+/**
+ * Protocol vector `accept/untagged` (mmr-profile-01.json, copied into
+ * fixtures/): a strict -01 Signed Statement whose entry-digest the protocol
+ * pins, so the status id is checked against a known answer, not against this
+ * code's own arithmetic.
+ */
+const VECTOR = (
+	JSON.parse(
+		readFileSync(new URL('./fixtures/protocol-endorsement-vectors.json', import.meta.url), 'utf8')
+	) as {
+		statements: { name: string; statement_hex: string; expect: { entry_digest_hex: string } }[];
+	}
+).statements.find((s) => s.name === 'accept/untagged')!;
+const STATEMENT = Uint8Array.from(Buffer.from(VECTOR.statement_hex, 'hex'));
 
 /** A stub fetch returning one canned response, recording the call. */
 function stub(response: Response) {
@@ -43,17 +57,33 @@ describe('registerStatement', () => {
 		);
 	});
 
-	it('returns the Location as statusUrl and sha256(statement) as contentHash', async () => {
+	it('returns the Location as statusUrl and the statement’s ENTRY-DIGEST as the status id (FOR-753, D2)', async () => {
 		const fetchImpl = stub(
 			new Response(null, { status: 303, headers: { Location: `${BASE}/status/xyz` } })
 		);
 		const accepted = await registerStatement(BASE, ROOT, STATEMENT, 'g', fetchImpl);
 
 		expect(accepted.statusUrl).toBe(`${BASE}/status/xyz`);
-		const expected = [...new Uint8Array(await crypto.subtle.digest('SHA-256', STATEMENT))]
+		expect(accepted.entryDigest).toBe(VECTOR.expect.entry_digest_hex);
+	});
+
+	it('is NOT the SHA-256 of the statement bytes, the -00 id canopy no longer keys on', async () => {
+		const fetchImpl = stub(
+			new Response(null, { status: 303, headers: { Location: `${BASE}/status/xyz` } })
+		);
+		const accepted = await registerStatement(BASE, ROOT, STATEMENT, 'g', fetchImpl);
+		const sha = [...new Uint8Array(await crypto.subtle.digest('SHA-256', STATEMENT))]
 			.map((b) => b.toString(16).padStart(2, '0'))
 			.join('');
-		expect(accepted.contentHash).toBe(expected);
+		expect(accepted.entryDigest).not.toBe(sha);
+	});
+
+	it('refuses a statement that is not a strict envelope BEFORE posting it', async () => {
+		const fetchImpl = stub(new Response(null, { status: 303, headers: { Location: 'x' } }));
+		await expect(
+			registerStatement(BASE, ROOT, new Uint8Array([0xd2, 0x84, 0x41, 0xa0]), 'g', fetchImpl)
+		).rejects.toThrow();
+		expect(fetchImpl).not.toHaveBeenCalled();
 	});
 
 	it('throws on a 303 with no Location header', async () => {

@@ -89,7 +89,7 @@ export interface WorkExportWire {
 	submittedAt: number;
 	envelopeB64: string;
 	statementB64?: string;
-	contentHash?: string;
+	entryDigest?: string;
 	entryId?: string;
 	receiptB64?: string;
 	receiptedAt?: number;
@@ -97,7 +97,7 @@ export interface WorkExportWire {
 	error?: string;
 	userLeaf: {
 		state: 'held' | 'registered' | 'sequenced' | 'receipted' | 'error';
-		contentHash?: string;
+		entryDigest?: string;
 		entryId?: string;
 		receiptB64?: string;
 		receiptedAt?: number;

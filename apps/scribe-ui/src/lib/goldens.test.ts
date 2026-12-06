@@ -94,14 +94,14 @@ describe('captureGolden (5.1 harness)', () => {
 });
 
 describe('captureEndorsementGolden (plan-2608-14 3.4 → 1.3 fixture)', () => {
-	it('captures a self-verified v2 endorsement and an endorsed leaf carrying it at -65801', async () => {
+	it('captures a self-verified version 3 endorsement and an endorsed leaf carrying it at protected kcwt', async () => {
 		const golden = await captureEndorsementGolden(await syntheticIdentity());
 
 		expect(golden.alg).toBe('ES256_WEBAUTHN');
-		expect(golden.contentType).toBe('application/vnd.forestrie.session-key-endorsement.v2+cbor');
-		// Fixed window — the same family as receipt-verify's endorsed-leaf fixture.
-		expect(golden.notBefore).toBe('1790000000000');
-		expect(golden.notAfter).toBe('1790604800000');
+		expect(golden.typ).toBe('application/vnd.forestrie.session-key-endorsement.v3+cwt');
+		// Fixed window (seconds) — the same family as receipt-verify's endorsed-leaf fixture.
+		expect(golden.nbf).toBe('1790000000');
+		expect(golden.exp).toBe('1790604800');
 		expect(golden.rootX.length).toBe(64);
 		expect(golden.sessionX.length).toBe(64);
 		expect(golden.sessionY.length).toBe(64);
@@ -113,7 +113,7 @@ describe('captureEndorsementGolden (plan-2608-14 3.4 → 1.3 fixture)', () => {
 		expect(client).toContain(`"challenge":"${golden.endorsement.challengeB64u}"`);
 		expect(golden.endorsement.signature.length).toBe(128);
 
-		// The leaf: kid = session x, and the -65801 entry IS the endorsement.
+		// The leaf: kid = session x, and the protected kcwt IS the endorsement.
 		expect(golden.leaf.kid).toBe(golden.sessionX);
 		const leaf = Uint8Array.from(golden.leaf.coseSign1.match(/../g)!.map((h) => parseInt(h, 16)));
 		const extracted = extractLeafEndorsement(leaf);

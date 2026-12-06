@@ -1,5 +1,7 @@
 /**
- * Passkey onboarding helpers (plan-2608-13 Phase 4.1, devdocs ADR-0064).
+ * Passkey onboarding helpers (plan-2608-13 Phase 4.1, devdocs ADR-0064; the
+ * endorsement is the version 3 CWT of protocol ADR-0071, carried at an entry's
+ * protected `kcwt`).
  *
  * The passkey is the user LOG ROOT and signs ceremonies only; the 4a
  * non-extractable WebCrypto pair is demoted to a SESSION KEY that keeps
@@ -15,9 +17,9 @@ export {
 	assembleSessionKeyEndorsement,
 	buildSessionKeyEndorsementTbs,
 	checkEndorsementWindow,
-	DEFAULT_ENDORSEMENT_WINDOW_MS,
+	DEFAULT_ENDORSEMENT_WINDOW_SECONDS,
 	extractLeafEndorsement,
-	SESSION_KEY_ENDORSEMENT_CONTENT_TYPE,
+	SESSION_KEY_ENDORSEMENT_TYP,
 	verifySessionKeyEndorsement
 } from '@forestrie/receipt-verify';
 export type {
