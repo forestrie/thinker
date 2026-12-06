@@ -440,7 +440,15 @@ jobs:
           host=${URL#https://}
           body=$(curl -s -u "demo:$DEMO_PASSWORD" -X POST -H 'Content-Type: application/json' \
             -d '{"address":"0x0000000000000000000000000000000000000000"}' "$URL/auth/challenge")
-          claim=$(printf '%s' "$body" | jq -r .challenge | base64 -d 2>/dev/null | jq -r .domain)
+          # The challenge is b64url(json) + "." + b64url(HMAC) (scribe-worker
+          # auth.ts). Decode only the payload: unpadded base64url, so map the
+          # alphabet and pad before @base64d. Piping the whole token through
+          # `base64 -d` only worked where GNU base64 wrote out the payload
+          # before failing at the dot.
+          claim=$(printf '%s' "$body" | jq -r '.challenge | split(".")[0]
+            | gsub("-"; "+") | gsub("_"; "/")
+            | . + ("=" * ((4 - length % 4) % 4))
+            | @base64d | fromjson | .domain')
           [ "$claim" = "$host" ] || { echo "::error::challenge domain '$claim' != '$host'"; exit 1; }
           echo "challenge binds $claim"
 
