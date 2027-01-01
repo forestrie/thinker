@@ -12,7 +12,7 @@
 # from the two sources that already hold it:
 #
 #   .provision/   ids.env, authority.es256.pem, {agent,user}-auth-grant.b64
-#   doppler       COORDINATOR_APP_TOKEN (canopy/dev)
+#   doppler       COORDINATOR_APP_TOKEN (thinker-forestrie/dev)
 #
 # The generated file is gitignored and rewritten on every run, so re-provisioning
 # is picked up without a manual edit. Override any value by exporting it first.
@@ -24,7 +24,7 @@ APP=apps/grant-authority
 PORT="${PORT:-8799}"
 
 [ -f "$PROVISION/ids.env" ] || {
-	echo "authority.sh: no $PROVISION/ids.env — run provision.sh up first" >&2
+	echo "authority.sh: no $PROVISION/ids.env — run provision.sh dev restore (or up) first" >&2
 	exit 1
 }
 
@@ -37,7 +37,7 @@ PORT="${PORT:-8799}"
 
 if [ -z "${COORDINATOR_APP_TOKEN:-}" ]; then
 	COORDINATOR_APP_TOKEN=$(doppler secrets get COORDINATOR_APP_TOKEN \
-		--project canopy --config dev --plain 2>/dev/null || true)
+		--project thinker-forestrie --config dev --plain 2>/dev/null || true)
 	[ -n "$COORDINATOR_APP_TOKEN" ] ||
 		echo "authority.sh: no COORDINATOR_APP_TOKEN (doppler fetch failed) — user grants will fail" >&2
 fi

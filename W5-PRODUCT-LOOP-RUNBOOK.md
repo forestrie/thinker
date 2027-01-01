@@ -26,10 +26,10 @@ N+1 refused → top-up restores.
   batch). EIP-3009 `transferWithAuthorization` is gasless for the signer (the
   facilitator submits), so USDC balance is what matters, not ETH.
   - Faucet: Circle Base Sepolia USDC faucet, or transfer from the dev wallet.
-- **doppler authed** for `canopy/dev` (the authority pulls `COORDINATOR_APP_TOKEN`
-  from it). Already verified in this session.
-- **`.provision/` present** with the W4b.1 two-parent artifacts (agent-auth
-  `f72af27c…`, user-auth `2c2b57ca…`) — already in place; no re-provision needed.
+- **doppler authed** for `thinker-forestrie/dev` (the authority pulls
+  `COORDINATOR_APP_TOKEN` from it).
+- **`.provision/` present** with the W4b.1 two-parent artifacts:
+  `bash scripts/provision.sh dev restore` rebuilds it from Doppler.
 
 ## 1. Stack (already running this session)
 

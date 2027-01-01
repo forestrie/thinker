@@ -14,16 +14,25 @@
 # The two bound services must exist BEFORE the worker that binds them, so they
 # deploy first and in parallel. Neither binds back, so there is no cycle.
 #
+# ## Where the secrets and variables come from
+#
+# Doppler project thinker-forestrie: config `dev` syncs to the environment
+# `dev` (Lane A), config `stg` to `stage` (Lane B), and
+# scripts/sync-deploy-config.sh writes both. Each environment has its own
+# forest from its own provision.sh run. Change values in Doppler, not here:
+# the next sync overwrites a GitHub value whose name Doppler also holds.
+#
 # ## Kill switch
 #
-# Every environment carries an ENABLE_DEPLOY variable. `stage` ships false:
-# there is one provisioned forest, so a stage deploy would share dev's root log,
-# authority logs and authority key. Flipping it to true without a second
-# provision.sh run is a mistake, not a shortcut.
+# Every environment carries an ENABLE_DEPLOY variable, and the deploy refuses
+# unless it is `true`. Set it to anything else in Doppler to stop an
+# environment deploying.
 #
 # ## Opening the demo gate on a deployed environment
 #
-# Set the environment variable `DEMO_GATE=off`. That is the ONLY value accepted
+# Set `DEMO_GATE=off` in the environment's Doppler config
+# (`doppler secrets set DEMO_GATE=off -p thinker-forestrie -c dev --visibility
+# unmasked`). That is the ONLY value accepted
 # — preflight rejects anything else, and the Worker itself fails closed on an
 # unrecognised value, so a typo costs a 401 rather than an open door.
 #
@@ -31,8 +40,9 @@
 # tokens on it. What bounds the damage is DEMO_DAILY_TURN_CAP /
 # DEMO_USER_DAILY_TURN_CAP and the Anthropic workspace spend limit — satisfy
 # yourself those are set to something you are willing to lose before setting it.
-# Unset the variable and redeploy to close the gate again; DEMO_PASSWORD stays
-# configured either way, so closing it needs no secret rotation.
+# Delete it in Doppler (Doppler deletes it from GitHub too) and redeploy to
+# close the gate again; DEMO_PASSWORD stays configured either way, so closing it
+# needs no secret rotation.
 #
 # Smoke follows the variable rather than assuming: with it set it asserts `/`
 # answers 200 with NO credentials, and without it that `/` answers 401. Either
@@ -79,7 +89,7 @@ jobs:
         run: |
           if [ "${{ vars.ENABLE_DEPLOY }}" != "true" ]; then
             echo "::error::ENABLE_DEPLOY is not 'true' for '${{ inputs.environment }}'."
-            echo "::error::stage ships disabled on purpose — it shares dev's provisioned forest."
+            echo "::error::Set it in Doppler thinker-forestrie (config dev or stg) to deploy."
             exit 1
           fi
 
@@ -488,7 +498,7 @@ jobs:
               echo "**The demo gate is OFF — this URL is public.** Anyone who has it can"
               echo "spend Anthropic tokens, bounded only by the daily turn caps"
               echo "(\`${{ vars.DEMO_DAILY_TURN_CAP }}\` global / \`${{ vars.DEMO_USER_DAILY_TURN_CAP }}\` per user) and the"
-              echo "workspace spend limit. Unset the \`DEMO_GATE\` variable and redeploy to"
+              echo "workspace spend limit. Delete \`DEMO_GATE\` in Doppler and redeploy to"
               echo "close it again."
             else
               echo "The URL is password gated. Do not share it until Phase C (spend caps)"

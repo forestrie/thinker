@@ -26,8 +26,27 @@ packages/think-scribe/   @forestrie/think-scribe — the reusable Think extensio
 apps/scribe-worker/      thin Worker hosting the Scribe Durable Object
 apps/scribe-ui/          SvelteKit chat + Forestrie proof panel (MU)
 config/                  pre-provisioned instance wiring (see instance.example.jsonc)
-scripts/                 provision.sh (M2), verify-receipts.sh + tamper.sh (M4),
+scripts/                 provision.sh + provision-store.mjs (M2), sync-deploy-config.sh,
+                         verify-receipts.sh + tamper.sh (M4),
                          authority.sh + derive-agent-kid.mjs (M5)
+```
+
+## Provisioning and deploy config
+
+Each environment has its own univocity instance and forest: `dev` on Lane A,
+`stage` on Lane B. Doppler project `thinker-forestrie` holds both halves:
+
+| Config                           | Holds                                                                       | Synced to                             |
+| -------------------------------- | --------------------------------------------------------------------------- | ------------------------------------- |
+| `dev`, `stg`                     | the secrets and variables `deploy.yml` reads                                | GitHub environments `dev` and `stage` |
+| `dev_provision`, `stg_provision` | every `.provision/` file: the root, authority and steward keys, grants, ids | nothing; the keys never reach GitHub  |
+
+```sh
+bash scripts/provision.sh dev restore          # .provision/ and config/instance.jsonc from Doppler
+bash scripts/provision.sh dev up               # or stand up a new instance; saves to Doppler
+bash scripts/sync-deploy-config.sh dev --dry-run
+bash scripts/sync-deploy-config.sh dev         # Doppler syncs it to GitHub
+gh workflow run deploy.yml -R forestrie/thinker -f environment=dev
 ```
 
 ## Development
