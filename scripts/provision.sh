@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # provision.sh — stand up (or reuse) a univocity instance, log hierarchy, and
-# agent statement grant via the ietf-126-demo `forestrie` CLI, then emit the
-# non-secret wiring into config/instance.jsonc (plan §6, §11 O6).
+# agent statement grant for one thinker environment via the `forestrie` CLI,
+# then emit the non-secret wiring into config/instance.jsonc (plan §6, §11 O6).
 #
 # The Scribe is a registrant against this instance (D5/D6): it never deploys,
 # seals, or issues grants itself. This script is the "mandate concern" stand-in
@@ -23,29 +23,57 @@
 # ARC-0019 §6.3). Registration always goes via the ROOT log path — the grant
 # routes the statement to the data log.
 #
-# Commands:
-#   up             deploy + onboard + delegate + root/auth/data logs (idempotent)
-#   grant <xyhex>  endorse an agent signer (64-byte ES256 x||y, hex) on the data log
-#   config         write config/instance.jsonc (+ cache genesis.cbor alongside)
-#   status         print the provisioned identifiers
+# Usage: provision.sh <dev|stage> <command>
 #
-# Requires: doppler auth for canopy/dev (or DEPLOYER_KEY in the env), openssl,
-# jq, uuidgen, curl. Lane endpoints default to lane A; override via env.
+# The environment picks the lane: dev is Lane A, stage is Lane B. Each has its
+# own instance, forest and .provision/.
+#
+# Commands:
+#   up               deploy + onboard + delegate + root/auth/data logs (idempotent)
+#   grant <xyhex>    endorse an agent signer (64-byte ES256 x||y, hex) on the data log
+#   config           write config/instance.jsonc (+ cache genesis.cbor alongside)
+#   status           print the provisioned identifiers
+#   save [--replace] copy .provision/ to Doppler thinker-forestrie/<env>_provision
+#   restore          rebuild .provision/ from Doppler, then run config
+#
+# .provision/ holds the instance's private keys, and Doppler keeps the copy
+# that outlives this checkout (scripts/provision-store.mjs). up and grant save
+# it when they finish; up saves even when it fails part way, once an instance
+# exists. up refuses to deploy a second instance while Doppler holds one for
+# the environment and this checkout has none: restore it, or set
+# FRESH_INSTANCE=1 to deploy a new one and replace the saved copy.
+#
+# Requires: doppler access to thinker-forestrie, and to canopy/dev for
+# DEPLOY_KEY (or DEPLOYER_KEY in the env); node, openssl, jq, uuidgen, curl.
+# Lane endpoints come from the environment; override any of them via env.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+USAGE="usage: provision.sh <dev|stage> up | grant <xyhex> | config | status | save [--replace] | restore"
+
+# --- environment -> lane -----------------------------------------------------
+ENVIRONMENT="${1:-}"
+case "$ENVIRONMENT" in
+  dev) LANE=a; LANE_LOG_STORE_URL=https://pub-d7bc2e23615b4cd1a80a0944c3cd3507.r2.dev ;;
+  stage) LANE=b; LANE_LOG_STORE_URL=https://pub-7ed90970555841999fcd76749f4f9ec8.r2.dev ;;
+  *) printf '%s\n' "$USAGE" >&2; exit 2 ;;
+esac
+shift
+
 # --- lane + tooling (override via env) ---------------------------------------
-# Needs the forestrie-cli PR#47 build (--child-payment-required); the older
-# ietf-126-demo binary (v0.6.0) lacks the flag.
+# Needs forestrie-cli v0.16.0 or later: both lanes serve -01 receipts.
 FORESTRIE_CLI="${FORESTRIE_CLI:-$HOME/Dev/personal/forestrie/forestrie-cli/dist/forestrie}"
-FORESTRIE_BASE_URL="${FORESTRIE_BASE_URL:-https://api-a.forest-2.forestrie.dev}"
-DELEGATION_COORDINATOR_URL="${DELEGATION_COORDINATOR_URL:-https://coordinator-a.forest-2.forestrie.dev}"
-LOG_STORE_URL="${LOG_STORE_URL:-https://pub-d7bc2e23615b4cd1a80a0944c3cd3507.r2.dev}"
+FORESTRIE_BASE_URL="${FORESTRIE_BASE_URL:-https://api-$LANE.forest-2.forestrie.dev}"
+DELEGATION_COORDINATOR_URL="${DELEGATION_COORDINATOR_URL:-https://coordinator-$LANE.forest-2.forestrie.dev}"
+LOG_STORE_URL="${LOG_STORE_URL:-$LANE_LOG_STORE_URL}"
 RPC_URL="${RPC_URL:-https://sepolia.base.org}"
 CHAIN_ID="${CHAIN_ID:-84532}"
 # Registrar's public voucher key (vouches for the lane's sealer) — not a secret.
 KNOWN_SEALER_KEY="${KNOWN_SEALER_KEY:-z1YarLKXrsRe5egrwrFfbeYadd9lOqplKxbRuMGymHUOSY7YAfdOhhPWb3H72TrPMiMLw0CBMpDPXUGMEvbkOQ==}"
 OWNER_ADDRESS="${OWNER_ADDRESS:-0xdA30dB778C4aAE42BfAE2e81d4b12dEb0725F98C}"
+# The onboarding request's contact. A role address, not a person's: canopy's
+# operator reaches thinker's maintainers through the repository.
+CONTACT_EMAIL="${CONTACT_EMAIL:-thinker-$ENVIRONMENT@example.test}"
 
 P=".provision"
 ROOT_PEM="$P/root.es256.pem"
@@ -59,8 +87,27 @@ die() { printf 'provision.sh: %s\n' "$*" >&2; exit 1; }
 step() { printf '\n\033[1;36m── %s\033[0m\n' "$*"; }
 have() { [ -s "$1" ]; }
 
-[ -x "$FORESTRIE_CLI" ] || die "forestrie CLI not found at $FORESTRIE_CLI (set FORESTRIE_CLI)"
+need_cli() {
+  [ -x "$FORESTRIE_CLI" ] || die "forestrie CLI not found at $FORESTRIE_CLI (set FORESTRIE_CLI)"
+}
 mkdir -p "$P"
+
+store() { node scripts/provision-store.mjs "$1" "$ENVIRONMENT" "${@:2}"; }
+
+# A checkout holds one environment's .provision/, and .provision/environment
+# says which. Without it a dev checkout's keys could be used, or saved, as
+# stage's.
+ENV_MARKER="$P/environment"
+check_environment() {
+  if [ -f "$ENV_MARKER" ]; then
+    [ "$(cat "$ENV_MARKER")" = "$ENVIRONMENT" ] ||
+      die ".provision/ belongs to $(cat "$ENV_MARKER"), not $ENVIRONMENT"
+  elif [ -n "$(ls -A "$P")" ]; then
+    die ".provision/ does not say which environment it belongs to (no $ENV_MARKER).
+  Restore into a clean checkout instead: provision.sh <env> restore"
+  fi
+}
+mark_environment() { [ -f "$ENV_MARKER" ] || printf '%s\n' "$ENVIRONMENT" > "$ENV_MARKER"; }
 
 deployer_key() {
   if [ -n "${DEPLOYER_KEY:-}" ]; then printf '%s' "$DEPLOYER_KEY"; else
@@ -84,7 +131,21 @@ save_ids() { # save_ids VAR...
 
 # --- up ----------------------------------------------------------------------
 cmd_up() {
+  need_cli
   load_ids
+
+  if ! have "$DEPLOYMENT"; then
+    local saved
+    saved=$(store saved) || die "cannot read Doppler thinker-forestrie (is doppler logged in?)"
+    if [ -n "$saved" ] && [ "${FRESH_INSTANCE:-}" != 1 ]; then
+      die "Doppler already holds the $ENVIRONMENT instance ($saved) and this checkout has none.
+  Run 'provision.sh $ENVIRONMENT restore' to carry on with it, or set FRESH_INSTANCE=1
+  to deploy a new instance and replace the saved copy."
+    fi
+  fi
+  mark_environment
+  # From here a failure can leave keys that exist nowhere else.
+  trap save_on_exit EXIT
 
   step "keys (authority, steward)"
   gen_pem "$AUTHORITY_PEM"
@@ -109,7 +170,7 @@ cmd_up() {
     local token
     token=$("$FORESTRIE_CLI" onboard-request --base-url "$FORESTRIE_BASE_URL" \
       --deployment "$DEPLOYMENT" --bootstrap-pem "$ROOT_PEM" \
-      --label thinker-scribe --contact-email robinbryce@gmail.com \
+      --label thinker-scribe --contact-email "$CONTACT_EMAIL" \
       --payer-key "$(deployer_key)")
     "$FORESTRIE_CLI" onboard-genesis --base-url "$FORESTRIE_BASE_URL" \
       --deployment "$DEPLOYMENT" --bootstrap-pem "$ROOT_PEM" \
@@ -214,6 +275,22 @@ cmd_up() {
   cmd_status
 }
 
+# Saves .provision/ whenever up exits with an instance to save, then exits with
+# up's own status.
+save_on_exit() {
+  local status=$?
+  trap - EXIT
+  if have "$DEPLOYMENT"; then
+    local replace=""
+    [ "${FRESH_INSTANCE:-}" = 1 ] && replace=--replace
+    # shellcheck disable=SC2086  # empty when not replacing
+    store save $replace ||
+      printf 'provision.sh: SAVE FAILED. .provision/ may hold keys Doppler lacks: run provision.sh %s save\n' \
+        "$ENVIRONMENT" >&2
+  fi
+  exit "$status"
+}
+
 # --- grant <xyhex> -----------------------------------------------------------
 # Authorize an agent signer by CREATING a fresh data log whose creation grant
 # names the agent key in grantData (canopy grants.md §6 path C-intermediate:
@@ -230,6 +307,7 @@ cmd_up() {
 cmd_grant() {
   local xyhex="${1:-}"
   [ ${#xyhex} -eq 128 ] || die "grant needs the agent public key as 128 hex chars (64-byte x||y)"
+  need_cli
   load_ids
   [ -n "${AGENT_AUTH_LOG_ID:-}" ] || die "run 'up' first"
 
@@ -254,6 +332,7 @@ cmd_grant() {
   "$FORESTRIE_CLI" create-log "${common[@]}"
   save_ids UNIVOCITY_ADDRESS ROOT_LOG_ID AGENT_AUTH_LOG_ID USER_AUTH_LOG_ID DATA_LOG_ID AGENT_LOG_ID
   echo "completed creation grant (agent writer credential) → $P/agent-grant.b64"
+  store save
 }
 
 # --- config ------------------------------------------------------------------
@@ -288,6 +367,7 @@ cmd_config() {
   "rootPublicKeyXY": "$root_pub_xy",
   "genesis": "./genesis.cbor",
   "forestrieBaseUrl": "$FORESTRIE_BASE_URL",
+  "coordinatorUrl": "$DELEGATION_COORDINATOR_URL",
   "logStoreUrl": "$LOG_STORE_URL",
   "grants": {
     "agent": "$agent_grant",
@@ -309,10 +389,26 @@ cmd_status() {
     "agent grant" "$(have "$P/agent-grant.b64" && echo yes || echo not-yet)"
 }
 
+# --- save / restore ----------------------------------------------------------
+cmd_save() { store save "$@"; }
+
+cmd_restore() {
+  store restore
+  # An instance saved before the marker existed comes back without one; the
+  # Doppler config it came from says which environment it is.
+  mark_environment
+  check_environment
+  cmd_config
+}
+
+[ "${1:-}" = restore ] || check_environment
+
 case "${1:-}" in
   up) cmd_up ;;
   grant) shift; cmd_grant "$@" ;;
   config) cmd_config ;;
   status) cmd_status ;;
-  *) die "usage: provision.sh up | grant <xyhex> | config | status" ;;
+  save) shift; cmd_save "$@" ;;
+  restore) cmd_restore ;;
+  *) die "$USAGE" ;;
 esac
