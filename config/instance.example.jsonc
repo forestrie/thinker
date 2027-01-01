@@ -14,6 +14,7 @@
 
 	// canopy public API endpoints (D5 — reached as a client, no service binding)
 	"forestrieBaseUrl": "https://<lane>.example/",
+	"coordinatorUrl": "https://<lane coordinator>.example/",
 	"logStoreUrl": "https://<public R2 tiles>/",
 
 	// Pre-issued grant(s), base64 COSE_Sign1 (T4). Secrets go in .dev.vars /
